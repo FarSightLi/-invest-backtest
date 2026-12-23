@@ -1,0 +1,35 @@
+# 策略配置：创业板 / 红利低波 比值轮动回测
+# x = 创业板指(399006) / 红利低波(H30269)
+# x < low  -> 全仓 assets.low（创业板ETF）
+# x > high -> 全仓 assets.high（红利低波ETF）
+# low <= x <= high -> 保持上一仓位
+name: cyb_dividend
+
+x:
+  kind: ratio
+  numerator: "399006"      # 信号分子指数（不复权）
+  denominator: "H30269"    # 信号分母指数（不复权）
+
+thresholds:
+  low: 0.19
+  high: 0.34
+
+assets:
+  low: "159915"            # x < low 时持有的 ETF
+  high: "512890"           # x > high 时持有的 ETF
+
+initial_position: cash     # cash | low | high
+
+execution:
+  price: open              # open（次日开盘成交）| close（次日收盘成交）
+  lag: 1                   # 收盘算信号后，第几个交易日执行
+  cost_bps: 5              # 单边交易成本（万分之五），按成交金额扣
+
+data:
+  start: null              # 可填 YYYY-MM-DD；null 表示各标的共同最早日期
+  end: null
+
+scan:
+  low: [0.15, 0.16, 0.17, 0.18, 0.19, 0.20, 0.21, 0.22, 0.23]
+  high: [0.28, 0.29, 0.30, 0.31, 0.32, 0.33, 0.34, 0.35, 0.36, 0.37, 0.38, 0.39, 0.40]
+  oos_split: "2023-01-01"  # 样本外起点；null 表示不做样本内外切分

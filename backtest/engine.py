@@ -1,0 +1,134 @@
+"""日频轮动回测核心：T 日收盘算信号，下一交易日开盘/收盘全仓切换。"""
+
+from dataclasses import dataclass
+
+import pandas as pd
+
+from .signals import desired_positions
+
+
+WEIGHTS = {
+    "low": (1.0, 0.0),
+    "high": (0.0, 1.0),
+    "cash": (0.0, 0.0),
+}
+
+TRADE_COLUMNS = [
+    "date",
+    "signal_date",
+    "price",
+    "from",
+    "to",
+    "x",
+    "turnover",
+    "cost_pct",
+]
+
+
+@dataclass
+class BacktestResult:
+    nav: pd.Series
+    returns: pd.Series
+    positions: pd.Series
+    trades: pd.DataFrame
+
+
+def _turnover(old, new):
+    old_w = WEIGHTS[old]
+    new_w = WEIGHTS[new]
+    return abs(new_w[0] - old_w[0]) + abs(new_w[1] - old_w[1])
+
+
+def run_backtest(panel, x, low, high, cfg, initial_position=None):
+    execution = cfg.get("execution") or {}
+    price_mode = execution.get("price", "open")
+    lag = int(execution.get("lag", 1))
+    cost_bps = float(execution.get("cost_bps", 5.0))
+    initial = initial_position or cfg.get("initial_position", "cash")
+
+    if price_mode not in ("open", "close"):
+        raise ValueError(f"未知成交价模式：{price_mode}")
+    if initial not in WEIGHTS:
+        raise ValueError(f"未知初始仓位：{initial}")
+    if price_mode == "open" and lag < 1:
+        raise ValueError("开盘成交模式下 lag 至少为 1")
+
+    dates = panel.index
+    n = len(panel)
+    low_open = panel["low_open"].to_numpy(dtype=float)
+    low_close = panel["low_close"].to_numpy(dtype=float)
+    high_open = panel["high_open"].to_numpy(dtype=float)
+    high_close = panel["high_close"].to_numpy(dtype=float)
+    x_arr = x.to_numpy(dtype=float)
+    desired = desired_positions(x, low, high, initial).to_numpy()
+
+    nav = 1.0
+    holding = initial
+    nav_values = [1.0]
+    nav_dates = [dates[0] - pd.Timedelta(days=1)]
+    positions = []
+    trades = []
+
+    def switch(day_idx, holding, target):
+        """在 day_idx 的开盘/收盘按当前净值调仓，返回 (新净值, 新持仓)。"""
+        nonlocal nav
+        turnover = _turnover(holding, target)
+        cost_pct = turnover * cost_bps / 10000.0
+        nav *= 1.0 - cost_pct
+        j = day_idx - lag
+        trades.append(
+            {
+                "date": dates[day_idx],
+                "signal_date": dates[j] if j >= 0 else pd.NaT,
+                "price": price_mode,
+                "from": holding,
+                "to": target,
+                "x": x_arr[j] if j >= 0 else float("nan"),
+                "turnover": turnover,
+                "cost_pct": cost_pct,
+            }
+        )
+        return target
+
+    for i in range(n):
+        target = desired[i - lag] if i - lag >= 0 else initial
+
+        if price_mode == "open":
+            # 1) 旧持仓从昨收到今开
+            if i > 0:
+                if holding == "low":
+                    nav *= low_open[i] / low_close[i - 1]
+                elif holding == "high":
+                    nav *= high_open[i] / high_close[i - 1]
+            # 2) 今开按目标调仓并扣成本
+            if target != holding:
+                holding = switch(i, holding, target)
+            # 3) 新持仓从今开到今收
+            if holding == "low":
+                nav *= low_close[i] / low_open[i]
+            elif holding == "high":
+                nav *= high_close[i] / high_open[i]
+        else:  # close：当日先按昨收至今收计算旧持仓，再按今收调仓
+            if i > 0:
+                if holding == "low":
+                    nav *= low_close[i] / low_close[i - 1]
+                elif holding == "high":
+                    nav *= high_close[i] / high_close[i - 1]
+            if target != holding:
+                holding = switch(i, holding, target)
+
+        nav_values.append(nav)
+        nav_dates.append(dates[i])
+        positions.append(holding)
+
+    nav_series = pd.Series(nav_values, index=pd.DatetimeIndex(nav_dates), name="nav")
+    nav_series.index.name = "date"
+    returns = nav_series.pct_change().dropna().rename("return")
+    positions = pd.Series(positions, index=dates, name="position")
+    trades_df = pd.DataFrame(trades, columns=TRADE_COLUMNS)
+    return BacktestResult(
+        nav=nav_series,
+        returns=returns,
+        positions=positions,
+        trades=trades_df,
+    )

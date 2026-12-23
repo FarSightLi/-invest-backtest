@@ -1,0 +1,5 @@
+pandas>=2.2
+numpy>=1.26
+PyYAML>=6.0
+quantstats>=0.0.64
+matplotlib>=3.8

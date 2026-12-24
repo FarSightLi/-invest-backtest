@@ -18,7 +18,7 @@ low ~ high 之间 -> 保持上一仓位不变
 ## 安装
 
 ```bash
-cd ~/MyPrivate/invest-backtest
+cd ~/MyPrivate/invest/invest-backtest
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```

@@ -8,7 +8,7 @@
 ## 复现命令
 
 ```bash
-cd ~/MyPrivate/invest-backtest
+cd ~/MyPrivate/invest/invest-backtest
 
 # 16 组指数比值 × 匹配 ETF
 .venv/bin/python -m experiments.explore

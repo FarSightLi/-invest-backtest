@@ -5,7 +5,7 @@
 ## 1. 快速命令
 
 ```bash
-cd ~/MyPrivate/invest-backtest
+cd ~/MyPrivate/invest/invest-backtest
 
 # 单策略回测（输出 summary/trades/nav/QuantStats 报告）
 .venv/bin/python -m backtest run strategies/cyb_dividend.yaml

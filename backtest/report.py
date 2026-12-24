@@ -166,6 +166,9 @@ def run_command(config_path, refresh=False, no_html=False, output_dir=None):
         )
     thresholds = cfg["thresholds"]
     execution = cfg["execution"]
+    fees = cfg["fees"]
+    initial_capital = cfg["initial_capital"]
+    total_fees = float(result.trades["cost_amount"].sum()) if len(result.trades) else 0.0
     header_lines = [
         f"策略：{name}",
         f"数据区间：{info['start']} ~ {info['end']}，共 {info['rows']} 个交易日",
@@ -174,8 +177,11 @@ def run_command(config_path, refresh=False, no_html=False, output_dir=None):
             f"规则：x = {cfg['x']['numerator']}/{cfg['x']['denominator']}；"
             f"x<{thresholds['low']} 买 {assets['low']}，x>{thresholds['high']} 买 {assets['high']}，"
             f"中间保持；初始={_initial_label(initial, assets)}；"
-            f"成交={execution['price']} lag={execution['lag']}，单边成本={execution['cost_bps']}bps"
+            f"成交={execution['price']} lag={execution['lag']}；"
+            f"起始资金={initial_capital:g}元；"
+            f"佣金={fees['commission_rate'] * 10000:g}bps（单笔最低{fees['min_commission']:g}元）"
         ),
+        f"累计手续费：{total_fees:.2f} 元（占初始资金 {total_fees / initial_capital:.2%}）",
         "",
         "## 策略与基准",
         "",

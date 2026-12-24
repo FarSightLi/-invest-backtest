@@ -20,10 +20,15 @@ assets:
 
 initial_position: cash     # cash | low | high
 
+initial_capital: 20000     # 起始资金（元），用于计算最低佣金对应的比例成本
+
+fees:
+  commission_rate: 0.0002354  # 佣金率：万分之 2.354（买卖双边各收）
+  min_commission: 5           # 单笔最低佣金（元），卖出与买入分别计算
+
 execution:
   price: open              # open（次日开盘成交）| close（次日收盘成交）
   lag: 1                   # 收盘算信号后，第几个交易日执行
-  cost_bps: 5              # 单边交易成本（万分之五），按成交金额扣
 
 data:
   start: null              # 可填 YYYY-MM-DD；null 表示各标的共同最早日期

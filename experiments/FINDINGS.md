@@ -97,3 +97,8 @@ cd ~/MyPrivate/invest/invest-backtest
    - 不建议追到 0.42+ 或换用 OOS 显著变差的指数比值。
 4. 本策略 8 年只有 4~5 次换仓，所有结论都建立在极少数切换上；继续优化的边际收益低，
    更应先做滚动/前瞻观察，再决定是否改实盘阈值。
+
+## 黄金比价轮动研究
+
+黄金/白银、黄金/原油、标普500/黄金三类比价的固定阈值 vs 10 年滚动分位阈值研究见
+[`GOLD_RATIOS.md`](GOLD_RATIOS.md)，脚本为 `experiments/gold_ratios.py`。

@@ -1,7 +1,8 @@
 """探索不同指数比值 x 与对应 ETF 的轮动策略。
 
 固定口径：2023-01-01 之前为样本内（IS），之后为样本外（OOS）；阈值网格按样本内
-x 分位数生成，避免用未来分布定阈值；统一次日开盘、单边 5bps、初始空仓。
+x 分位数生成，避免用未来分布定阈值；统一次日开盘、起始资金 2 万、佣金万分之 2.354
+（单笔最低 5 元）、初始空仓。
 """
 
 from pathlib import Path
@@ -55,7 +56,9 @@ def _base_cfg(pair):
         "assets": {"low": low_asset, "high": high_asset},
         "thresholds": {"low": 0.0, "high": 1.0},
         "initial_position": "cash",
-        "execution": {"price": "open", "lag": 1, "cost_bps": 5.0},
+        "initial_capital": 20000.0,
+        "fees": {"commission_rate": 0.0002354, "min_commission": 5.0},
+        "execution": {"price": "open", "lag": 1},
         "data": {"start": None, "end": END},
     }
 

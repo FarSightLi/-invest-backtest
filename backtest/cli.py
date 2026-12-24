@@ -22,6 +22,11 @@ def main(argv=None):
     scan_p.add_argument("--no-plots", action="store_true", help="不生成热力图")
     scan_p.add_argument("--output-dir", default=None, help="输出目录（默认 results/<name>）")
 
+    audit_p = sub.add_parser("audit", help="对策略做参数稳定性、显著性与过拟合审计")
+    audit_p.add_argument("config", help="策略 YAML 配置路径")
+    audit_p.add_argument("--refresh", action="store_true", help="强制重新下载行情数据")
+    audit_p.add_argument("--output-dir", default=None, help="输出目录（默认 results/<name>）")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "run":
@@ -31,6 +36,14 @@ def main(argv=None):
                 args.config,
                 refresh=args.refresh,
                 no_html=args.no_html,
+                output_dir=args.output_dir,
+            )
+        if args.command == "audit":
+            from .audit import audit_command
+
+            return audit_command(
+                args.config,
+                refresh=args.refresh,
                 output_dir=args.output_dir,
             )
         from .scan import scan_command

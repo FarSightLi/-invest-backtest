@@ -5,6 +5,9 @@ import yaml
 
 INITIAL_POSITIONS = ("cash", "low", "high")
 PRICE_MODES = ("open", "close")
+DEFAULT_INITIAL_CAPITAL = 20000.0
+DEFAULT_COMMISSION_RATE = 0.0002354
+DEFAULT_MIN_COMMISSION = 5.0
 
 
 def load_config(path):
@@ -43,19 +46,32 @@ def load_config(path):
     if initial not in INITIAL_POSITIONS:
         raise ValueError(f"initial_position 只能是 {INITIAL_POSITIONS}，当前：{initial}")
 
+    capital = float(cfg.setdefault("initial_capital", DEFAULT_INITIAL_CAPITAL))
+    if capital <= 0:
+        raise ValueError("initial_capital 必须大于 0")
+    cfg["initial_capital"] = capital
+
+    fees = cfg.setdefault("fees", {})
+    commission_rate = float(fees.setdefault("commission_rate", DEFAULT_COMMISSION_RATE))
+    min_commission = float(fees.setdefault("min_commission", DEFAULT_MIN_COMMISSION))
+    if commission_rate < 0:
+        raise ValueError("fees.commission_rate 不能为负数")
+    if min_commission < 0:
+        raise ValueError("fees.min_commission 不能为负数")
+    fees["commission_rate"] = commission_rate
+    fees["min_commission"] = min_commission
+
     execution = cfg.setdefault("execution", {})
     execution.setdefault("price", "open")
     execution.setdefault("lag", 1)
-    execution.setdefault("cost_bps", 5.0)
     execution["lag"] = int(execution["lag"])
-    execution["cost_bps"] = float(execution["cost_bps"])
+    if "cost_bps" in execution:
+        raise ValueError("execution.cost_bps 已移除，请改用 fees.commission_rate / fees.min_commission")
     if execution["price"] not in PRICE_MODES:
         raise ValueError(f"execution.price 只能是 {PRICE_MODES}，当前：{execution['price']}")
     if execution["lag"] < 0:
         raise ValueError("execution.lag 不能为负数")
     if execution["price"] == "open" and execution["lag"] < 1:
         raise ValueError("开盘成交模式下 execution.lag 至少为 1（收盘算信号，最早次日开盘成交）")
-    if execution["cost_bps"] < 0:
-        raise ValueError("execution.cost_bps 不能为负数")
 
     return cfg

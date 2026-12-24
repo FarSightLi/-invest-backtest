@@ -39,7 +39,7 @@ python3 -m venv .venv
 | `summary.csv` | 同上指标（原始数值） |
 | `initial_sensitivity.csv` | 初始仓位 cash / low / high 三种情况的指标 |
 | `nav.csv` | 策略与三个基准的每日净值 |
-| `trades.csv` | 每次换仓的日期、信号日、方向、换手、成本 |
+| `trades.csv` | 每次换仓的日期、信号日、方向、换手、手续费金额与占比 |
 | `report.html` | QuantStats HTML 报告（策略 vs 50/50 日再平衡） |
 
 常用参数：
@@ -63,6 +63,17 @@ python3 -m venv .venv
 
 > 选参数时不要只看全样本最高点：先看热力图是否有连续的参数平台区，再看按样本内选出的参数在样本外是否仍然有效。
 
+### 3. 策略审计（独立复现 + 统计检验）
+
+```bash
+.venv/bin/python -m backtest audit strategies/cyb_dividend.yaml
+```
+
+输出到 `results/cyb_dividend/`：
+
+- `audit.md` / `audit.json`：独立区间复现误差、PSR、DSR、PBO（CSCV）、块自助法 95% 置信区间、参数网格前列与基线排名。
+- 当前策略审计结论见 [`docs/STRATEGY_AUDIT.md`](docs/STRATEGY_AUDIT.md)。
+
 ## 配置说明（`strategies/*.yaml`）
 
 ```yaml
@@ -78,10 +89,13 @@ assets:
   low: "159915"                 # x < low 时全仓持有
   high: "512890"                # x > high 时全仓持有
 initial_position: cash         # cash | low | high
+initial_capital: 20000         # 起始资金（元）
+fees:
+  commission_rate: 0.0002354   # 佣金率：万分之 2.354
+  min_commission: 5            # 单笔最低佣金（元）
 execution:
   price: open                   # open 次日开盘成交 | close 次日收盘成交
   lag: 1                        # 收盘出信号后第几个交易日执行
-  cost_bps: 5                   # 单边交易成本（bps），按成交金额扣
 data:
   start: null                   # 可选 YYYY-MM-DD
   end: null
@@ -96,10 +110,10 @@ scan:
 - **信号与收益分开取数**：信号分子/分母指数用不复权价（`fqt=0`）；持有 ETF 收益用**后复权价**（`fqt=2`，含分红再投口径），避免低估红利低波的实际收益。
 - **成交时序**：T 日收盘算 x，`lag=1` 表示 T+1 交易日执行；`price: open` 按次日开盘价换仓，`price: close` 按次日收盘价换仓。两者都按“先算旧持仓到成交时点的收益，再调仓扣成本”的顺序计算。
 - **观望区间**：`low <= x <= high` 时保持上一仓位；`initial_position` 决定第一个信号前持有什么，`run` 会同时输出三种初始仓位的敏感性。
-- **成本**：`cost_bps` 是单边成本；低侧↔高侧切换的换手为 2（卖旧买新），现金↔ETF 的换手为 1。例如 5bps 时低侧切高侧一次扣 10bps。
+- **手续费**：按成交金额 × `fees.commission_rate` 与 `fees.min_commission` 取大值，买卖每条腿分别收取。低侧↔高侧切换是卖出 + 买入两条腿（`turnover=2`，各扣一次最低佣金），现金↔ETF 是单条腿（`turnover=1`）。起始资金 `initial_capital=20000` 时，2 万 × 万分之 2.354 = 4.708 元 < 5 元，因此初期按最低 5 元收；资金增长到约 21240 元以上才按费率收。调大/调小 `initial_capital` 会改变最低佣金占净值比例（不影响按费率计算时的比例成本）。
 - **数据来源**：优先东方财富日线接口（`push2his.eastmoney.com`），东财失败时沪深代码回退腾讯日线接口；缓存在 `data/cache/`，当天有效，`--refresh` 强制重抓；`data/cache/secids.json` 记录纯代码到 secid 的解析，带市场前缀的代码（如 `1.000688`）直接使用。
 - **样本区间**：取所有信号指数和 ETF 共同有数据的交易日。当前示例受高侧 ETF `512890` 上市时间限制，样本为 **2019-01-18 ~ 2026-12-23（1921 个交易日）**；`data.start` 早于共同起点会直接报错并列出各标的覆盖范围。若想回测更长历史，换更早上市的 ETF 或另加指数代理。
-- **未计入**：税费细节（ETF 无印花税，佣金/滑点统一折算进 `cost_bps`）、现金收益、最小交易单位/整手限制、ETF 折溢价、大额资金冲击。
+- **未计入**：滑点、印花税（ETF 无）、现金收益、最小交易单位/整手限制、ETF 折溢价、大额资金冲击、佣金按分取整。
 
 ## 换研究标的
 
@@ -113,12 +127,15 @@ scan:
 
 - `experiments/explore.py`：16 组指数比值 × 对应 ETF 的样本内/样本外扫描
 - `experiments/etf_swap.py`：固定 x，比较不同低侧/高侧 ETF（含科创板）
-- `experiments/FINDINGS.md`：探索结论与结果表
+- `experiments/gold_ratios.py`：黄金/白银、黄金/原油、标普500/黄金的固定阈值与 10 年滚动分位阈值扫描
+- `experiments/FINDINGS.md`：指数/ETF 探索结论与结果表
+- `experiments/GOLD_RATIOS.md`：黄金比价轮动研究结论与结果表
 - 输出在 `experiments/output/`
 
 ```bash
 .venv/bin/python -m experiments.explore
 .venv/bin/python -m experiments.etf_swap
+.venv/bin/python -m experiments.gold_ratios
 ```
 
 代码结构：
@@ -132,9 +149,10 @@ backtest/
 ├── metrics.py      # 指标与区间切片
 ├── report.py       # run 命令与 QuantStats 报告
 ├── scan.py         # 阈值网格、样本内外、热力图
+├── audit.py        # 独立区间复现、PSR/DSR/PBO、块自助法审计
 ├── config.py       # 配置校验
 └── cli.py          # 命令行入口
-tests/              # 合成行情单测（状态机、成交时序、成本）
+tests/              # 合成行情单测（状态机、成交时序、成本、审计）
 strategies/         # 策略 YAML
 ```
 

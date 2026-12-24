@@ -4,6 +4,11 @@ from dataclasses import dataclass
 
 import pandas as pd
 
+from .config import (
+    DEFAULT_COMMISSION_RATE,
+    DEFAULT_INITIAL_CAPITAL,
+    DEFAULT_MIN_COMMISSION,
+)
 from .signals import desired_positions
 
 
@@ -21,6 +26,7 @@ TRADE_COLUMNS = [
     "to",
     "x",
     "turnover",
+    "cost_amount",
     "cost_pct",
 ]
 
@@ -43,7 +49,10 @@ def run_backtest(panel, x, low, high, cfg, initial_position=None):
     execution = cfg.get("execution") or {}
     price_mode = execution.get("price", "open")
     lag = int(execution.get("lag", 1))
-    cost_bps = float(execution.get("cost_bps", 5.0))
+    initial_capital = float(cfg.get("initial_capital", DEFAULT_INITIAL_CAPITAL))
+    fees_cfg = cfg.get("fees") or {}
+    commission_rate = float(fees_cfg.get("commission_rate", DEFAULT_COMMISSION_RATE))
+    min_commission = float(fees_cfg.get("min_commission", DEFAULT_MIN_COMMISSION))
     initial = initial_position or cfg.get("initial_position", "cash")
 
     if price_mode not in ("open", "close"):
@@ -52,6 +61,10 @@ def run_backtest(panel, x, low, high, cfg, initial_position=None):
         raise ValueError(f"未知初始仓位：{initial}")
     if price_mode == "open" and lag < 1:
         raise ValueError("开盘成交模式下 lag 至少为 1")
+    if initial_capital <= 0:
+        raise ValueError("initial_capital 必须大于 0")
+    if commission_rate < 0 or min_commission < 0:
+        raise ValueError("佣金率与最低佣金不能为负数")
 
     dates = panel.index
     n = len(panel)
@@ -62,19 +75,31 @@ def run_backtest(panel, x, low, high, cfg, initial_position=None):
     x_arr = x.to_numpy(dtype=float)
     desired = desired_positions(x, low, high, initial).to_numpy()
 
-    nav = 1.0
+    equity = initial_capital
     holding = initial
     nav_values = [1.0]
     nav_dates = [dates[0] - pd.Timedelta(days=1)]
     positions = []
     trades = []
 
+    def commission(amount):
+        return max(min_commission, amount * commission_rate)
+
     def switch(day_idx, holding, target):
-        """在 day_idx 的开盘/收盘按当前净值调仓，返回 (新净值, 新持仓)。"""
-        nonlocal nav
+        """在 day_idx 的开盘/收盘按当前权益调仓并扣佣金，返回新持仓。"""
+        nonlocal equity
         turnover = _turnover(holding, target)
-        cost_pct = turnover * cost_bps / 10000.0
-        nav *= 1.0 - cost_pct
+        before = equity
+        fee = 0.0
+        if holding != "cash":
+            sell_fee = commission(equity)
+            fee += sell_fee
+            equity -= sell_fee
+        if target != "cash":
+            buy_fee = commission(equity)
+            fee += buy_fee
+            equity -= buy_fee
+        cost_pct = fee / before
         j = day_idx - lag
         trades.append(
             {
@@ -85,6 +110,7 @@ def run_backtest(panel, x, low, high, cfg, initial_position=None):
                 "to": target,
                 "x": x_arr[j] if j >= 0 else float("nan"),
                 "turnover": turnover,
+                "cost_amount": fee,
                 "cost_pct": cost_pct,
             }
         )
@@ -97,27 +123,27 @@ def run_backtest(panel, x, low, high, cfg, initial_position=None):
             # 1) 旧持仓从昨收到今开
             if i > 0:
                 if holding == "low":
-                    nav *= low_open[i] / low_close[i - 1]
+                    equity *= low_open[i] / low_close[i - 1]
                 elif holding == "high":
-                    nav *= high_open[i] / high_close[i - 1]
-            # 2) 今开按目标调仓并扣成本
+                    equity *= high_open[i] / high_close[i - 1]
+            # 2) 今开按目标调仓并扣佣金
             if target != holding:
                 holding = switch(i, holding, target)
             # 3) 新持仓从今开到今收
             if holding == "low":
-                nav *= low_close[i] / low_open[i]
+                equity *= low_close[i] / low_open[i]
             elif holding == "high":
-                nav *= high_close[i] / high_open[i]
+                equity *= high_close[i] / high_open[i]
         else:  # close：当日先按昨收至今收计算旧持仓，再按今收调仓
             if i > 0:
                 if holding == "low":
-                    nav *= low_close[i] / low_close[i - 1]
+                    equity *= low_close[i] / low_close[i - 1]
                 elif holding == "high":
-                    nav *= high_close[i] / high_close[i - 1]
+                    equity *= high_close[i] / high_close[i - 1]
             if target != holding:
                 holding = switch(i, holding, target)
 
-        nav_values.append(nav)
+        nav_values.append(equity / initial_capital)
         nav_dates.append(dates[i])
         positions.append(holding)
 

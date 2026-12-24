@@ -36,6 +36,7 @@ cd ~/MyPrivate/invest/invest-backtest
 | `config.py` | YAML 配置校验 |
 | `report.py` | `run` 命令输出 |
 | `scan.py` | `scan` 命令、样本内外、热力图 |
+| `audit.py` | `audit` 命令、独立复现、PSR/DSR/PBO、自助法 |
 | `cli.py` | 命令行入口 |
 
 ---
@@ -180,10 +181,13 @@ assets:
   low: "159915"                 # x < low 时全仓持有
   high: "512890"                # x > high 时全仓持有
 initial_position: cash         # cash | low | high
+initial_capital: 20000         # 起始资金（元）
+fees:
+  commission_rate: 0.0002354   # 佣金率（万分之 2.354）
+  min_commission: 5            # 单笔最低佣金（元）
 execution:
   price: open                   # open 次日开盘成交 | close 次日收盘成交
   lag: 1                        # 信号后第几个交易日执行
-  cost_bps: 5                   # 单边成本（bps）
 data:
   start: null                   # YYYY-MM-DD 或 null
   end: null
@@ -198,7 +202,9 @@ scan:
 - 必填 `name/x/thresholds/assets`；`x.kind` 只能是 `ratio`，分子分母不能为空。
 - 阈值必须 `low < high`，并转为浮点。
 - 初始仓位只能 `cash/low/high`；执行价只能 `open/close`。
-- `execution.price == "open"` 时 `lag >= 1`；`cost_bps >= 0`。
+- `initial_capital > 0`；`fees.commission_rate >= 0`、`fees.min_commission >= 0`。
+- `execution.price == "open"` 时 `lag >= 1`。
+- 旧字段 `execution.cost_bps` 已移除，配置中保留会直接报错。
 
 ### 3.2 信号与状态机（`signals.py`）
 
@@ -215,7 +221,7 @@ low <= x_t <= high -> desired 保持上一状态
 
 ### 3.3 净值与成交时序（`engine.py`）
 
-引擎按交易日循环，资产权重定义：
+引擎按交易日循环，以起始资金 `initial_capital`（元）跟踪账户权益 `equity`，净值 `nav = equity / initial_capital`。资产权重定义：
 
 | 持仓 | 低侧 | 高侧 |
 |---|---:|---:|
@@ -235,22 +241,31 @@ low <= x_t <= high -> desired 保持上一状态
 
 对第 i 个交易日：
 
-1. 旧持仓从昨日收盘持有到今日开盘：`nav *= open_i / close_{i-1}`（仅 i>0）。
-2. 若 `target != holding`，在今日开盘按当前净值扣成本并切换：
-   `nav *= 1 - turnover * cost_bps / 10000`。
-3. 新持仓从今日开盘持有到今日收盘：`nav *= close_i / open_i`。
+1. 旧持仓从昨日收盘持有到今日开盘：`equity *= open_i / close_{i-1}`（仅 i>0）。
+2. 若 `target != holding`，在今日开盘按当前权益扣手续费并切换（见下）。
+3. 新持仓从今日开盘持有到今日收盘：`equity *= close_i / open_i`。
 
 #### close 模式（次日收盘）
 
-1. 旧持仓从昨收到今收：`nav *= close_i / close_{i-1}`。
-2. 若需切换，在今日收盘按切换前净值扣成本并更新持仓。
+1. 旧持仓从昨收到今收：`equity *= close_i / close_{i-1}`。
+2. 若需切换，在今日收盘按切换前权益扣手续费并更新持仓。
+
+#### 手续费口径
+
+单条腿佣金 `max(成交金额 × commission_rate, min_commission)`：
+
+- `cash → ETF`：买入腿，成交金额 = 当前权益，扣 1 次佣金。
+- `ETF → cash`：卖出腿，成交金额 = 当前权益，扣 1 次佣金。
+- `low ↔ high`：卖出腿按当前权益扣佣金，剩余资金再买入另一只 ETF 并扣买入佣金，共扣 2 次（`turnover = 2`）。
+
+因此 `initial_capital=20000`、`commission_rate=0.0002354`、`min_commission=5` 时，初期每次买卖按最低 5 元收取（2 万 × 万分之 2.354 = 4.708 元）；权益增长到约 21240 元以上，单笔佣金才超过 5 元并按费率计算。
 
 #### 记录细节
 
-- 净值首点日期为 `panel.index[0] - 1 天`，值为 1.0；之后每个交易日追加一点。
-- 换仓记录字段：`date`（成交日）、`signal_date`（信号日 `dates[i-lag]`）、`price`、`from`、`to`、`x`（信号日 x）、`turnover`、`cost_pct`。
-- 成本只在换仓日扣一次；无持仓变化不扣成本。
-- 未计现金收益、ETF 折溢价、整手限制、税费细节；`cost_bps` 用来统一覆盖佣金与滑点。
+- 净值首点日期为 `panel.index[0] - 1 天`，值为 1.0；之后每个交易日追加 `equity / initial_capital`。
+- 换仓记录字段：`date`（成交日）、`signal_date`（信号日 `dates[i-lag]`）、`price`、`from`、`to`、`x`（信号日 x）、`turnover`、`cost_amount`（该次调仓手续费合计，元）、`cost_pct`（手续费 / 调仓前权益）。
+- 手续费只在换仓日扣；无持仓变化不扣费。初始仓位为 `low/high` 时视为回测起点已持有，不计建仓佣金。
+- 未计滑点、印花税（ETF 无）、现金收益、ETF 折溢价、整手限制、佣金按分取整。
 
 ### 3.4 基准（`benchmarks.py`）
 
@@ -306,8 +321,21 @@ low <= x_t <= high -> desired 保持上一状态
 | `summary.csv` | 同上指标原始值 |
 | `initial_sensitivity.csv` | 初始仓位 `cash/low/high` 三种情况 |
 | `nav.csv` | 策略 + 三个基准每日净值 |
-| `trades.csv` | 换仓明细 |
+| `trades.csv` | 换仓明细（含 `cost_amount` 元、`cost_pct`） |
 | `report.html` | QuantStats 报告（策略 vs 50/50） |
+| `audit.md` / `audit.json` | 独立复现、PSR/DSR/PBO、块自助法区间（`audit` 命令生成） |
+
+### 3.8 策略审计（`audit` 命令）
+
+```bash
+.venv/bin/python -m backtest audit strategies/cyb_dividend.yaml
+```
+
+- 独立区间复现：`_independent_nav` 按持仓区间事件计算净值，不调用主引擎，校验 `open/close`、佣金最低值、双边佣金实现一致。
+- PSR：Sharpe 高于 0 的概率（未修正多重尝试）；DSR：按 `scan` 网格组合数修正多次参数尝试。
+- PBO（CSCV）：将日收益切成 10 个连续块，枚举 5/5 样本内外组合，统计样本内最优参数落到样本外中位数以下的概率。
+- 块自助法：block=20，1000 次循环块重采样，给出年化/Sharpe/最大回撤 95% 区间。
+- 详细口径与当前审计结论见 [`STRATEGY_AUDIT.md`](STRATEGY_AUDIT.md)。
 
 ---
 
@@ -344,4 +372,4 @@ low <= x_t <= high -> desired 保持上一状态
 - **过拟合**：当前轮动策略换仓次数很少（几年 2~5 次），阈值微小变动可能改变一次切换年份。单点最优、贴近历史极值的阈值不可信；优先参数平台区、样本外延续和足够换仓次数。
 - **网格上沿**：若最优参数落在扫描网格边界，说明网格不够或结果被边界截断，必须扩展网格后再判断。
 - **交易日与自然日**：CAGR 按自然日 365.25 折算，波动/夏普按 252 交易日年化，样本短时两者会有差异。
-- **成本口径**：换手 2 时实际成本为 2 × `cost_bps`；调参时不要忽略高频换仓的成本敏感性（可另做 `cost_bps` 敏感性测试）。
+- **手续费口径**：按成交金额 × `fees.commission_rate` 与 `fees.min_commission` 取大值，卖出与买入分别收；低侧↔高侧切换扣 2 次佣金。`initial_capital` 影响最低佣金占净值比例，调参或比较不同资金规模时要保持该参数一致（默认 2 万）。

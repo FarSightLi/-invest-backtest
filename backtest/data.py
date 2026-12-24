@@ -19,6 +19,13 @@ SECID_PATH = CACHE_DIR / "secids.json"
 
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"
 KLINE_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+KLINE_HOSTS = (
+    "push2his.eastmoney.com",
+    "47.push2his.eastmoney.com",
+    "7.push2his.eastmoney.com",
+    "33.push2his.eastmoney.com",
+)
+KLINE_UT = "fa5fd1943c7b386f172d6893dbfba10b"
 SEARCH_URL = "https://searchapi.eastmoney.com/api/suggest/get"
 SEARCH_TOKEN = "D43BF722C8E33BDC906FB84D85E326E8"
 TENCENT_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
@@ -119,13 +126,24 @@ def _fetch_eastmoney_kline(code, secid, adjust):
             "fqt": str(ADJUST_FQT[adjust]),
             "beg": "19900101",
             "end": "20500101",
+            "ut": KLINE_UT,
         }
     )
-    payload = _http_json(f"{KLINE_URL}?{params}", retries=1)
-    data = payload.get("data")
-    if not data or not data.get("klines"):
-        raise RuntimeError(f"东方财富返回空行情：{code} (secid={secid}, adjust={adjust})")
-    return _rows_to_df(_parse_kline_lines(data["klines"]))
+    last_exc = None
+    for host in KLINE_HOSTS:
+        url = f"https://{host}/api/qt/stock/kline/get?{params}"
+        try:
+            payload = _http_json(url, retries=1)
+        except Exception as exc:  # noqa: BLE001 - 换镜像主机重试
+            last_exc = exc
+            time.sleep(1.5)
+            continue
+        data = payload.get("data")
+        if data and data.get("klines"):
+            return _rows_to_df(_parse_kline_lines(data["klines"]))
+        last_exc = RuntimeError(f"返回空行情：{code} (secid={secid}, adjust={adjust})")
+        time.sleep(1.5)
+    raise RuntimeError(f"东方财富行情失败：{code} (secid={secid}, adjust={adjust})：{last_exc}")
 
 
 def _tencent_symbol(secid):
@@ -241,11 +259,12 @@ def load_panel(cfg, refresh=False):
     x_cfg = cfg["x"]
     assets = cfg["assets"]
     x_adjust = x_cfg.get("adjust", "none")
+    asset_adjust = assets.get("adjust", "hfq")
     series_defs = {
         "num": (str(x_cfg["numerator"]), x_adjust),
         "den": (str(x_cfg["denominator"]), x_adjust),
-        "low": (str(assets["low"]), "hfq"),
-        "high": (str(assets["high"]), "hfq"),
+        "low": (str(assets["low"]), asset_adjust),
+        "high": (str(assets["high"]), asset_adjust),
     }
 
     parts = {}

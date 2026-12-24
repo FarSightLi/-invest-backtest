@@ -50,7 +50,9 @@ def _cfg(low_asset, high_asset):
         "assets": {"low": low_asset, "high": high_asset},
         "thresholds": {"low": 0.0, "high": 1.0},
         "initial_position": "cash",
-        "execution": {"price": "open", "lag": 1, "cost_bps": 5.0},
+        "initial_capital": 20000.0,
+        "fees": {"commission_rate": 0.0002354, "min_commission": 5.0},
+        "execution": {"price": "open", "lag": 1},
         "data": {"start": START, "end": END},
     }
 

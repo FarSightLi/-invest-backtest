@@ -34,6 +34,16 @@ FUNDS = {
 }
 LOW, HIGH = 0.19, 0.34
 DELAYS = (1, 2, 3)
+BANK_SUBSCRIPTION_DISCOUNT = 0.1  # 银行渠道申购费 1 折
+
+
+def with_bank_discount(info):
+    """按用户银行渠道口径：申购费 = 原申购费率 × 1 折。"""
+    out = dict(info)
+    raw = out.get("buy_rate_raw")
+    if raw is not None:
+        out["buy_rate"] = float(raw) * BANK_SUBSCRIPTION_DISCOUNT
+    return out
 
 
 def window_bounds(fund_nav, panel_index, label, end):
@@ -84,7 +94,7 @@ def main():
     for code, name in FUNDS.items():
         nav_df = load_fund_nav(code)
         fund_nav = nav_df["adj_nav"]
-        info = load_fund_info(code)
+        info = with_bank_discount(load_fund_info(code))
         for wname in ("全周期", "近3年"):
             start, wrap_end = window_bounds(fund_nav, panel.index, wname, end)
             panel_sub = panel.loc[start:wrap_end]
@@ -133,6 +143,7 @@ def main():
                         redeem_date=str(res_c.redeem_date.date()) if res_c.redeem_date is not None else "",
                         etf_entry_date=str(res_c.etf_entry_date.date()) if res_c.etf_entry_date is not None else "",
                         etf_entry_open=entry_price,
+                        fund_buy_rate=info["buy_rate"],
                         holding_days=int(first["holding_days"]) if first is not None and pd.notna(first["holding_days"]) else np.nan,
                         redeem_rate=float(first["redeem_rate"]) if first is not None and pd.notna(first["redeem_rate"]) else np.nan,
                         penalty_7d=penalty,

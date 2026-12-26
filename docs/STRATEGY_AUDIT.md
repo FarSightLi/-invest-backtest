@@ -1,13 +1,13 @@
 # 策略独立审计记录（cyb_dividend）
 
-审计日期：2026-12-24，数据截至 2026-12-23。配置：`strategies/cyb_dividend.yaml`。
+审计日期：2026-12-24，数据截至 2026-12-23。配置：`strategies/etf/cyb_dividend.yaml`。
 复现命令：
 
 ```bash
-.venv/bin/python -m backtest audit strategies/cyb_dividend.yaml
+.venv/bin/python -m backtest etf audit strategies/etf/cyb_dividend.yaml
 ```
 
-输出在 `results/cyb_dividend/audit.md` 与 `audit.json`。
+输出在 `results/cyb_dividend/audit.json` 与 `audit_grid.csv`。
 
 ## 1. 基线
 
@@ -23,7 +23,7 @@
 
 ## 2. 独立性复现
 
-`backtest/audit.py::_independent_nav` 不调用主引擎 `engine.run_backtest`，用持仓区间事件
+`backtest/etf/audit.py::_independent_nav` 不调用主引擎 `engine.run_backtest`，用持仓区间事件
 方式独立复现现金/佣金/成交时序。与主引擎净值逐日最大误差 `2.49e-14`，结果一致。
 该实现覆盖 `open`/`close`、`lag`、单笔最低佣金和双边佣金，并有单测覆盖。
 

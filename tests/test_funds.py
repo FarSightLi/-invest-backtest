@@ -5,13 +5,10 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from backtest.funds import (
-    compute_fund_metrics,
-    compute_signal,
-    redemption_rate,
-    run_fund_backtest,
-    signal_state,
-)
+from backtest.fund.engine import run_fund_backtest
+from backtest.fund.fees import redemption_rate
+from backtest.fund.metrics import compute_fund_metrics
+from backtest.fund.signals import compute_signal, signal_state
 
 
 def _nav(values, start="2026-01-01"):
@@ -27,7 +24,7 @@ class TestFundSignals(unittest.TestCase):
         info = {"buy_rate": 0.0, "redeem_tiers": [(0, 7, 0.015), (7, np.inf, 0.0)]}
         res = run_fund_backtest(nav, x, 0.02, -0.02, info, cash_annual=0.0)
         # 第 3 天（idx=2, 0.8）收盘出信号，第 4 天（idx=3）收盘卖出：T+1 当日基金收益仍计入
-        self.assertEqual(list(res.position), ["fund"] * 3 + ["cash"] * 3)
+        self.assertEqual(list(res.positions), ["fund"] * 3 + ["cash"] * 3)
         self.assertAlmostEqual(res.nav.iloc[4], 0.8 * (1 - 0.015), places=6)
         self.assertEqual(len(res.trades), 1)
         self.assertEqual(res.trades.iloc[0]["signal_date"], nav.index[2])
@@ -121,8 +118,8 @@ class TestFundSignals(unittest.TestCase):
         peer_info = {"buy_rate": 0.0, "redeem_tiers": [(0, 7, 0.015), (7, np.inf, 0.0)]}
         res = run_fund_backtest(nav, x, 0.8, 0.2, info, cash_annual=0.0,
                                 alt_nav=peer, alt_info=peer_info)
-        self.assertEqual(res.position.iloc[0], "fund")
-        self.assertEqual(res.position.iloc[9], "peer")  # idx=8 信号 -> idx=9 T+1 换仓
+        self.assertEqual(res.positions.iloc[0], "fund")
+        self.assertEqual(res.positions.iloc[9], "peer")  # idx=8 信号 -> idx=9 T+1 换仓
         self.assertEqual(list(res.trades["from"]), ["fund", "peer"])
         self.assertEqual(list(res.trades["to"]), ["peer", "fund"])
         self.assertAlmostEqual(res.nav.iloc[11], 1.10, places=6)  # 持有本基金 13 天免赎回费，T+2 起 peer 涨 10%

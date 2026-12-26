@@ -1,0 +1,59 @@
+# 场外基金批量回测：S5~S8 新信号（8 只重点基金）
+# 运行：.venv/bin/python -m backtest fund run strategies/fund/fund_signals_v2.yaml
+name: fund_signals_v2
+
+funds:
+  - "166005"
+  - "001475"
+  - "004877"
+  - "017964"
+  - "011369"
+  - "007817"
+  - "001664"
+  - "014414"
+
+peer: "012761"   # S7 相对分位轮动使用的红利 peer 基金
+
+initial_position: fund
+fees:
+  cash_annual: 0.015
+  # 不填 subscription_discount 时沿用天天基金 F10 优惠申购费率
+  # 银行渠道 1 折口径可填：subscription_discount: 0.1
+
+execution:
+  lag: 1
+
+strategies:
+  - id: S5
+    kind: zscore
+    label: "S5 Z-Score N=60"
+    params: {N: 60}
+  - id: S5
+    kind: zscore
+    label: "S5 Z-Score N=120"
+    params: {N: 120}
+  - id: S6
+    kind: sharpe_momentum
+    label: "S6 夏普动量 N=40"
+    params: {N: 40}
+  - id: S6
+    kind: sharpe_momentum
+    label: "S6 夏普动量 N=60"
+    params: {N: 60}
+  - id: S7
+    kind: rel_percentile
+    label: "S7 红利相对分位 250日"
+    params: {window: 250}
+  - id: S8
+    kind: donchian
+    label: "S8 唐奇安(40,20)"
+    params: {N_in: 40, N_out: 20}
+  - id: S8
+    kind: donchian
+    label: "S8 唐奇安(60,30)"
+    params: {N_in: 60, N_out: 30}
+
+windows:
+  - {label: 全周期, start: null, end: null}
+  - {label: 2026-05-01至今, start: "2026-05-01", end: null}
+  - {label: 2026-06-01至今, start: "2026-06-01", end: null}

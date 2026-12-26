@@ -1,14 +1,15 @@
-"""日频轮动回测核心：T 日收盘算信号，下一交易日开盘/收盘全仓切换。"""
+"""场内 ETF 日频轮动回测核心：T 日收盘算信号，下一交易日开盘/收盘全仓切换。"""
 
-from dataclasses import dataclass
-
+import numpy as np
 import pandas as pd
 
-from .config import (
+from ..common.constants import (
     DEFAULT_COMMISSION_RATE,
     DEFAULT_INITIAL_CAPITAL,
     DEFAULT_MIN_COMMISSION,
+    TRADING_DAYS,
 )
+from ..common.result import BacktestResult, normalize_trades
 from .signals import desired_positions
 
 
@@ -17,26 +18,6 @@ WEIGHTS = {
     "high": (0.0, 1.0),
     "cash": (0.0, 0.0),
 }
-
-TRADE_COLUMNS = [
-    "date",
-    "signal_date",
-    "price",
-    "from",
-    "to",
-    "x",
-    "turnover",
-    "cost_amount",
-    "cost_pct",
-]
-
-
-@dataclass
-class BacktestResult:
-    nav: pd.Series
-    returns: pd.Series
-    positions: pd.Series
-    trades: pd.DataFrame
 
 
 def _turnover(old, new):
@@ -53,6 +34,7 @@ def run_backtest(panel, x, low, high, cfg, initial_position=None):
     fees_cfg = cfg.get("fees") or {}
     commission_rate = float(fees_cfg.get("commission_rate", DEFAULT_COMMISSION_RATE))
     min_commission = float(fees_cfg.get("min_commission", DEFAULT_MIN_COMMISSION))
+    cash_annual = float(fees_cfg.get("cash_annual", 0.0))
     initial = initial_position or cfg.get("initial_position", "cash")
 
     if price_mode not in ("open", "close"):
@@ -65,6 +47,8 @@ def run_backtest(panel, x, low, high, cfg, initial_position=None):
         raise ValueError("initial_capital 必须大于 0")
     if commission_rate < 0 or min_commission < 0:
         raise ValueError("佣金率与最低佣金不能为负数")
+    if cash_annual < 0:
+        raise ValueError("cash_annual 不能为负数")
 
     dates = panel.index
     n = len(panel)
@@ -75,6 +59,7 @@ def run_backtest(panel, x, low, high, cfg, initial_position=None):
     x_arr = x.to_numpy(dtype=float)
     desired = desired_positions(x, low, high, initial).to_numpy()
 
+    rf_daily = (1.0 + cash_annual) ** (1.0 / TRADING_DAYS) - 1.0
     equity = initial_capital
     holding = initial
     nav_values = [1.0]
@@ -119,6 +104,10 @@ def run_backtest(panel, x, low, high, cfg, initial_position=None):
     for i in range(n):
         target = desired[i - lag] if i - lag >= 0 else initial
 
+        # 空仓现金可选计息（默认 0，与原有口径一致）
+        if i > 0 and holding == "cash" and rf_daily > 0:
+            equity *= 1.0 + rf_daily
+
         if price_mode == "open":
             # 1) 旧持仓从昨收到今开
             if i > 0:
@@ -147,14 +136,20 @@ def run_backtest(panel, x, low, high, cfg, initial_position=None):
         nav_dates.append(dates[i])
         positions.append(holding)
 
-    nav_series = pd.Series(nav_values, index=pd.DatetimeIndex(nav_dates), name="nav")
+    nav_series = pd.Series(np.asarray(nav_values), index=pd.DatetimeIndex(nav_dates), name="nav")
     nav_series.index.name = "date"
     returns = nav_series.pct_change().dropna().rename("return")
     positions = pd.Series(positions, index=dates, name="position")
-    trades_df = pd.DataFrame(trades, columns=TRADE_COLUMNS)
+    trades_df = normalize_trades(pd.DataFrame(trades))
     return BacktestResult(
         nav=nav_series,
         returns=returns,
         positions=positions,
         trades=trades_df,
+        meta={
+            "initial_position": initial,
+            "price_mode": price_mode,
+            "lag": lag,
+            "cash_annual": cash_annual,
+        },
     )

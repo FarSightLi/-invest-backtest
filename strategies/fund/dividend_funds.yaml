@@ -1,0 +1,56 @@
+# 场外红利基金批量回测（三只红利基金，银行渠道申购费 1 折）
+# 运行：.venv/bin/python -m backtest fund run strategies/fund/dividend_funds.yaml
+name: dividend_funds
+
+funds:
+  - "017960"   # 招商趋势领航混合A
+  - "012761"   # 华泰柏瑞上证红利ETF联接A
+  - "021561"   # 天弘中证央企红利50指数发起A
+
+peer: "012761"
+
+initial_position: fund
+fees:
+  cash_annual: 0.015
+  subscription_discount: 0.1   # 银行渠道按合同原费率 1 折
+
+execution:
+  lag: 1
+
+strategies:
+  - id: S1
+    kind: ma_dev
+    label: "S1 均线偏离 N=20"
+    params: {N: 20}
+  - id: S1
+    kind: ma_dev
+    label: "S1 均线偏离 N=60"
+    params: {N: 60}
+  - id: S2
+    kind: trailing_stop
+    label: "S2 滚动止盈 M=60"
+    params: {M: 60}
+  - id: S3
+    kind: ma_ratio
+    label: "S3 双均线 (20,60)"
+    params: {short: 20, long: 60}
+  - id: S5
+    kind: zscore
+    label: "S5 Z-Score N=120"
+    params: {N: 120}
+  - id: S6
+    kind: sharpe_momentum
+    label: "S6 夏普动量 N=60"
+    params: {N: 60}
+  - id: S7
+    kind: rel_percentile
+    label: "S7 红利相对分位 250日"
+    params: {window: 250}
+  - id: S8
+    kind: donchian
+    label: "S8 唐奇安(40,20)"
+    params: {N_in: 40, N_out: 20}
+
+windows:
+  - {label: 全周期, start: null, end: null}
+  - {label: 近3年, start: "2023-12-25", end: null}

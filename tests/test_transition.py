@@ -4,7 +4,8 @@ import unittest
 
 import pandas as pd
 
-from backtest.transition import run_fund_buy_hold, run_fund_to_etf_transition
+from backtest.fund.engine import run_fund_buy_hold
+from experiments.fund_etf_switch import run_fund_to_etf_transition
 
 
 def _panel(periods=20):
@@ -56,11 +57,11 @@ class TransitionTests(unittest.TestCase):
         res2 = self._run(2)
         res3 = self._run(3)
 
-        self.assertEqual(res1.trigger_date, res1.nav.index[11])  # idx10 -> nav index +1
-        self.assertEqual(res1.redeem_date, res1.nav.index[12])  # idx11
-        self.assertEqual(res1.etf_entry_date, res1.nav.index[12])
-        self.assertEqual(res2.etf_entry_date, res2.nav.index[13])
-        self.assertEqual(res3.etf_entry_date, res3.nav.index[14])
+        self.assertEqual(res1.meta["trigger_date"], res1.nav.index[11])  # idx10 -> nav index +1
+        self.assertEqual(res1.meta["redeem_date"], res1.nav.index[12])  # idx11
+        self.assertEqual(res1.meta["etf_entry_date"], res1.nav.index[12])
+        self.assertEqual(res2.meta["etf_entry_date"], res2.nav.index[13])
+        self.assertEqual(res3.meta["etf_entry_date"], res3.nav.index[14])
 
         # 赎回费 1%（持有>7天）：
         # delay=1 经历 +10%/-10%/+10%，delay=2 经历 -10%/+10%，delay=3 只经历 +10%

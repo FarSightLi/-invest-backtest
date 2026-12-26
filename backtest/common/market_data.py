@@ -13,7 +13,7 @@ import urllib.request
 import pandas as pd
 
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 CACHE_DIR = ROOT / "data" / "cache"
 SECID_PATH = CACHE_DIR / "secids.json"
 

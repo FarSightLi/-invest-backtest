@@ -24,10 +24,10 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from backtest.benchmarks import build_benchmarks  # noqa: E402
-from backtest.data import load_series  # noqa: E402
-from backtest.engine import run_backtest  # noqa: E402
-from backtest.metrics import compute_metrics, period_metrics, sub_period_nav  # noqa: E402
+from backtest.etf.benchmarks import build_benchmarks  # noqa: E402
+from backtest.common.market_data import load_series  # noqa: E402
+from backtest.etf.engine import run_backtest  # noqa: E402
+from backtest.common.metrics import compute_metrics, period_metrics, sub_period_nav  # noqa: E402
 
 OUT_DIR = ROOT / "experiments" / "output" / "gold_ratios"
 END = "2026-12-23"

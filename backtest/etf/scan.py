@@ -1,4 +1,4 @@
-"""阈值网格扫描：全样本、样本内外拆分、指标热力图。"""
+"""场内 ETF 阈值网格扫描：全样本、样本内外拆分、指标热力图。"""
 
 import os
 from pathlib import Path
@@ -11,10 +11,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from ..common.market_data import ROOT, load_panel
+from ..common.metrics import compute_metrics, period_metrics
 from .config import load_config
-from .data import ROOT, load_panel
 from .engine import run_backtest
-from .metrics import compute_metrics, period_metrics
 from .signals import compute_x
 
 
@@ -136,7 +136,6 @@ def scan_command(config_path, refresh=False, no_plots=False, output_dir=None):
         cols = ["low", "high", "sharpe", "cagr", "max_drawdown", "calmar", "trades"]
     print(_display_scan_table(base_view, cols))
     if has_split:
-        # 基线在扫描表中的排名
         print(
             f"基线排名：全样本夏普 {int((df['sharpe'] > base_row['sharpe']).sum()) + 1}/{len(df)}，"
             f"样本内夏普 {int((df['is_sharpe'] > base_row['is_sharpe']).sum()) + 1}/{len(df)}，"
@@ -150,12 +149,6 @@ def scan_command(config_path, refresh=False, no_plots=False, output_dir=None):
     else:
         top_cols = ["low", "high", "cagr", "max_drawdown", "sharpe", "calmar", "trades"]
     print(_display_scan_table(ranked.head(10), top_cols))
-
-    if has_split:
-        print(
-            "\n注意：按样本内夏普挑出的最优参数，只看样本外表现确认是否延续；"
-            "参数平台区比单点最高更可靠，不要按全样本最高直接定阈值。"
-        )
 
     if not no_plots:
         heat_dir = outdir / "heatmaps"

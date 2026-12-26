@@ -1,19 +1,40 @@
-# 指数比值轮动策略回测
+# 回测程序：场内 ETF / 场外基金两套并列套件
 
-独立于 `~/MyPrivate/invest` 的监控脚本，只做**离线研究回测**，不发邮件、不交易、不改监控脚本的任何文件。
+独立于 `~/MyPrivate/invest` 的离线研究回测程序。程序只负责拉取数据、执行回测并输出机器可读的原始结果（CSV / JSON / YAML），不生成策略结论、评分、选优或操作建议；分析和结论由 AI 或人工读取结果文件后完成。
 
-核心规则：
+两套并列套件共享公共基础设施：
 
 ```
-x = 信号分子指数收盘 / 信号分母指数收盘
-x < low   -> 全仓 assets.low 对应的 ETF
-x > high  -> 全仓 assets.high 对应的 ETF
-low ~ high 之间 -> 保持上一仓位不变
+backtest/
+├── common/
+│   ├── market_data.py   # 指数/ETF 行情抓取、缓存、面板对齐
+│   ├── fund_data.py     # 场外基金复权净值、F10 费率抓取与缓存
+│   ├── calendar.py      # 交易日历与场外净值对齐（ffill）
+│   ├── metrics.py       # 通用指标与区间切片
+│   ├── result.py        # 统一 BacktestResult 与交易明细列
+│   ├── output.py        # 统一输出契约
+│   └── constants.py     # 通用常量
+├── etf/                 # 场内 ETF 回测套件
+│   ├── config.py        # ETF 策略 YAML 校验
+│   ├── signals.py       # x = 分子/分母 与阈值状态机
+│   ├── engine.py        # T 日收盘信号，T+lag 开盘/收盘调仓
+│   ├── benchmarks.py    # 买入持有与 50/50 日再平衡基准
+│   ├── runner.py        # etf run
+│   ├── scan.py          # 阈值网格扫描与热力图
+│   └── audit.py         # 独立复现、PSR/DSR/PBO、块自助法
+├── fund/                # 场外基金回测套件
+│   ├── config.py        # 基金批量 YAML 校验
+│   ├── signals.py       # S1~S8 净值时间序列信号与状态机
+│   ├── fees.py          # 申购折扣与分档赎回费
+│   ├── engine.py        # T 日信号，T+1 净值成交
+│   ├── metrics.py       # 基金交易/胜率指标
+│   └── runner.py        # fund run 批量回测
+└── cli.py               # 统一命令行入口
+strategies/etf/          # ETF 策略 YAML
+strategies/fund/         # 场外基金批量回测 YAML
+experiments/             # 跨套件实验与探索脚本（只输出原始结果）
+tests/                   # 合成行情单测
 ```
-
-换指数、换 ETF、调阈值只改 `strategies/*.yaml`，不用改代码。
-
-完整的数据拉取、缓存、回测计算口径与新增策略流程见 [`docs/DATA_AND_BACKTEST.md`](docs/DATA_AND_BACKTEST.md)。
 
 ## 安装
 
@@ -25,143 +46,132 @@ python3 -m venv .venv
 
 ## 使用
 
-### 1. 单策略回测（当前规则 + 基准对比）
+### 1. 场内 ETF 套件
 
 ```bash
-.venv/bin/python -m backtest run strategies/cyb_dividend.yaml
+# 单策略回测（输出标准原始结果）
+.venv/bin/python -m backtest etf run strategies/etf/cyb_dividend.yaml
+
+# 阈值网格扫描（全样本 + IS/OOS + 热力图）
+.venv/bin/python -m backtest etf scan strategies/etf/cyb_dividend.yaml
+
+# 参数稳定性与统计审计
+.venv/bin/python -m backtest etf audit strategies/etf/cyb_dividend.yaml
 ```
 
-输出到 `results/cyb_dividend/`：
-
-| 文件 | 内容 |
-|---|---|
-| `summary.md` | 数据覆盖、规则说明、策略 vs 基准指标表、初始仓位敏感性 |
-| `summary.csv` | 同上指标（原始数值） |
-| `initial_sensitivity.csv` | 初始仓位 cash / low / high 三种情况的指标 |
-| `nav.csv` | 策略与三个基准的每日净值 |
-| `trades.csv` | 每次换仓的日期、信号日、方向、换手、手续费金额与占比 |
-| `report.html` | QuantStats HTML 报告（策略 vs 50/50 日再平衡） |
+旧入口 `python -m backtest run/scan/audit ...` 保留兼容，等价于 `etf` 套件。
 
 常用参数：
 
 ```bash
-.venv/bin/python -m backtest run strategies/cyb_dividend.yaml --no-html
-.venv/bin/python -m backtest run strategies/cyb_dividend.yaml --refresh   # 强制重新下载行情
+.venv/bin/python -m backtest etf run strategies/etf/cyb_dividend.yaml --no-html
+.venv/bin/python -m backtest etf run strategies/etf/cyb_dividend.yaml --refresh
+.venv/bin/python -m backtest etf run strategies/etf/cyb_dividend.yaml --output-dir results/custom
 ```
 
-### 2. 阈值网格扫描
+ETF 口径：
+
+- 信号指数用不复权价（`fqt=0`），ETF 收益用后复权价（`fqt=2`）。
+- T 日收盘算信号，`lag=1` 最早 T+1 执行；`price: open` 次日开盘成交，`price: close` 次日收盘成交。
+- 佣金按成交金额 × `fees.commission_rate` 与 `fees.min_commission` 取大值，买卖每条腿分别收取；现金收益由 `fees.cash_annual` 控制（默认 0）。
+- `low <= x <= high` 保持上一仓位。
+
+配置示例：`strategies/etf/cyb_dividend.yaml`。
+
+### 2. 场外基金套件
 
 ```bash
-.venv/bin/python -m backtest scan strategies/cyb_dividend.yaml
+# 按 YAML 批量回测（多基金 × 多信号 × 多窗口）
+.venv/bin/python -m backtest fund run strategies/fund/fund_signals_v2.yaml
+.venv/bin/python -m backtest fund run strategies/fund/dividend_funds.yaml
 ```
 
-输出到 `results/cyb_dividend/`：
-
-- `scan.csv`：所有 `low × high` 组合的全样本指标；配置了 `scan.oos_split` 时还有 `is_*`（样本内）和 `oos_*`（样本外）指标。
-- `heatmaps/*.png`：全样本/样本内/样本外的年化收益、夏普、最大回撤热力图。
-- 终端打印基线阈值表现，以及按样本内夏普排序的 Top 10（含对应样本外表现）。
-
-> 选参数时不要只看全样本最高点：先看热力图是否有连续的参数平台区，再看按样本内选出的参数在样本外是否仍然有效。
-
-### 3. 策略审计（独立复现 + 统计检验）
-
-```bash
-.venv/bin/python -m backtest audit strategies/cyb_dividend.yaml
-```
-
-输出到 `results/cyb_dividend/`：
-
-- `audit.md` / `audit.json`：独立区间复现误差、PSR、DSR、PBO（CSCV）、块自助法 95% 置信区间、参数网格前列与基线排名。
-- 当前策略审计结论见 [`docs/STRATEGY_AUDIT.md`](docs/STRATEGY_AUDIT.md)。
-
-## 配置说明（`strategies/*.yaml`）
+YAML 配置示例：
 
 ```yaml
-name: cyb_dividend              # 输出目录名
-x:
-  kind: ratio                   # 当前支持 ratio：分子/分母
-  numerator: "399006"           # 信号分子指数代码（不复权）
-  denominator: "H30269"         # 信号分母指数代码（不复权）
-thresholds:
-  low: 0.19
-  high: 0.34
-assets:
-  low: "159915"                 # x < low 时全仓持有
-  high: "512890"                # x > high 时全仓持有
-initial_position: cash         # cash | low | high
-initial_capital: 20000         # 起始资金（元）
+name: fund_signals_v2
+funds: ["166005", "001475", "004877", "017964"]
+peer: "012761"                 # S7 相对红利分位使用的 peer 基金
+initial_position: fund         # fund | cash
 fees:
-  commission_rate: 0.0002354   # 佣金率：万分之 2.354
-  min_commission: 5            # 单笔最低佣金（元）
+  cash_annual: 0.015           # 空仓现金年化收益
+  subscription_discount: 0.1   # 可选：按原费率 1 折（银行渠道）；不填沿用 F10 优惠费率
 execution:
-  price: open                   # open 次日开盘成交 | close 次日收盘成交
-  lag: 1                        # 收盘出信号后第几个交易日执行
-data:
-  start: null                   # 可选 YYYY-MM-DD
-  end: null
-scan:
-  low: [0.15, ..., 0.23]
-  high: [0.28, ..., 0.40]
-  oos_split: "2023-01-01"       # 样本外起点；null 则不做拆分
+  lag: 1                       # 当前只支持 1（T 日收盘信号，T+1 净值成交）
+strategies:
+  - id: S5
+    kind: zscore
+    label: "S5 Z-Score N=60"
+    params: {N: 60}
+  - id: S7
+    kind: rel_percentile
+    label: "S7 红利相对分位 250日"
+    params: {window: 250}
+windows:
+  - {label: 全周期, start: null, end: null}
+  - {label: 2026-05-01至今, start: "2026-05-01", end: null}
 ```
 
-### 关键口径
+支持的信号类型：`ma_dev`、`trailing_stop`、`ma_ratio`、`bond_circuit`、`zscore`、`sharpe_momentum`、`rel_percentile`、`donchian`。所有信号只使用 T 日及之前数据；T 日收盘出信号，T+1 交易日按复权净值成交（旧持仓先计 T+1 当日收益）。
 
-- **信号与收益分开取数**：信号分子/分母指数用不复权价（`fqt=0`）；持有 ETF 收益用**后复权价**（`fqt=2`，含分红再投口径），避免低估红利低波的实际收益。
-- **成交时序**：T 日收盘算 x，`lag=1` 表示 T+1 交易日执行；`price: open` 按次日开盘价换仓，`price: close` 按次日收盘价换仓。两者都按“先算旧持仓到成交时点的收益，再调仓扣成本”的顺序计算。
-- **观望区间**：`low <= x <= high` 时保持上一仓位；`initial_position` 决定第一个信号前持有什么，`run` 会同时输出三种初始仓位的敏感性。
-- **手续费**：按成交金额 × `fees.commission_rate` 与 `fees.min_commission` 取大值，买卖每条腿分别收取。低侧↔高侧切换是卖出 + 买入两条腿（`turnover=2`，各扣一次最低佣金），现金↔ETF 是单条腿（`turnover=1`）。起始资金 `initial_capital=20000` 时，2 万 × 万分之 2.354 = 4.708 元 < 5 元，因此初期按最低 5 元收；资金增长到约 21240 元以上才按费率收。调大/调小 `initial_capital` 会改变最低佣金占净值比例（不影响按费率计算时的比例成本）。
-- **数据来源**：优先东方财富日线接口（`push2his.eastmoney.com`），东财失败时沪深代码回退腾讯日线接口、`2.` 市场不复权指数（如 `H30269`）回退中证指数官网接口（仅追加缓存中缺失的新交易日）；缓存在 `data/cache/`，当天有效，`--refresh` 强制重抓；`data/cache/secids.json` 记录纯代码到 secid 的解析，带市场前缀的代码（如 `1.000688`）直接使用。
-- **样本区间**：取所有信号指数和 ETF 共同有数据的交易日。当前示例受高侧 ETF `512890` 上市时间限制，样本为 **2019-01-18 ~ 2026-12-23（1921 个交易日）**；`data.start` 早于共同起点会直接报错并列出各标的覆盖范围。若想回测更长历史，换更早上市的 ETF 或另加指数代理。
-- **未计入**：滑点、印花税（ETF 无）、现金收益、最小交易单位/整手限制、ETF 折溢价、大额资金冲击、佣金按分取整。
+基金费用口径：
 
-## 换研究标的
+- 净值使用分红再投的复权单位净值；缺失交易日按交易日历沿用上一净值（ffill）。
+- 申购费按外扣法：费用 = 金额 × 费率 / (1 + 费率)；`subscription_discount: 0.1` 表示按基金合同原申购费率 1 折。
+- 赎回费按持有自然日分档；持有 `<7` 自然日强制 1.5% 惩罚性赎回费。
+- 5 元最低佣金只适用于场内 ETF，不适用于场外基金申赎。
 
-例如改成“沪深300 / 中证500”：
+### 3. 统一输出契约
 
-1. 复制一份 `strategies/cyb_dividend.yaml` 改名。
-2. 修改 `name`、`x.numerator`、`x.denominator`、`assets.low`、`assets.high`、阈值和 `scan` 网格。
-3. 运行 `run` 和 `scan`，输出会写到 `results/<新 name>/`。
+单次 ETF 回测、基金批量回测中的每一次运行，都使用相同输出文件：
 
-## 探索实验
+| 文件 | 内容 |
+|---|---|
+| `metrics.json` | `meta`、策略指标、`benchmarks` 指标 |
+| `nav.csv` | 逐日 `nav`、`return`、`drawdown`、`position`，以及基准净值列 |
+| `positions.csv` | 逐日 `position` |
+| `trades.csv` | 统一交易列：`date/signal_date/from/to/price/x/turnover/cost_amount/cost_pct/holding_days/redeem_rate/penalty_7d/buy_rate`，可含额外列 |
+| `config.yaml` | 本次运行配置快照 |
+| `data_coverage.json` | 数据覆盖区间与来源信息 |
+| `latest_signal.csv` | 最新交易日信号、当前仓位与下一交易日目标 |
 
-- `experiments/explore.py`：16 组指数比值 × 对应 ETF 的样本内/样本外扫描
-- `experiments/etf_swap.py`：固定 x，比较不同低侧/高侧 ETF（含科创板）
-- `experiments/gold_ratios.py`：黄金/白银、黄金/原油、标普500/黄金的固定阈值与 10 年滚动分位阈值扫描
+批量运行额外输出：
+
+| 文件 | 内容 |
+|---|---|
+| `runs/<run_id>/` | 每次运行按上述契约保存完整结果 |
+| `runs.csv` | 所有运行元信息、策略指标、基准指标展平明细 |
+| `latest_signals.csv` | 所有运行的最新信号汇总 |
+| `funds.csv` | 参与回测基金的基础信息 |
+| `config.yaml` / `run_meta.json` | 批次配置快照与计数 |
+
+ETF 的 `etf scan` 另输出 `scan.csv`、`heatmaps/*.png`；`etf audit` 输出 `audit.json` 与 `audit_grid.csv`。
+
+### 4. 跨套件实验
+
+实验脚本只产出原始 CSV / JSON 与每次运行的标准目录，不做硬编码结论：
+
+- `experiments/explore.py`：多指数比值 × ETF 样本内/样本外探索
+- `experiments/etf_swap.py`：固定 x 下不同 ETF 对照
+- `experiments/gold_ratios.py`：黄金相关比价轮动研究
 - `experiments/fund_etf_switch.py`：场外红利基金一次性过渡到场内 ETF 轮动（含 T+1/T+2/T+3 资金在途延迟敏感性）
-- `experiments/FINDINGS.md`：指数/ETF 探索结论与结果表
-- `experiments/GOLD_RATIOS.md`：黄金比价轮动研究结论与结果表
-- 输出在 `experiments/output/` 与 `results/`
 
 ```bash
 .venv/bin/python -m experiments.explore
 .venv/bin/python -m experiments.etf_swap
 .venv/bin/python -m experiments.gold_ratios
 .venv/bin/python -m experiments.fund_etf_switch
-.venv/bin/python -m experiments.fund_etf_switch_report
 ```
 
-代码结构：
-
-```
-backtest/
-├── data.py         # 东方财富日线抓取 + 缓存 + 面板对齐
-├── signals.py      # x 计算与阈值状态机
-├── engine.py       # 日频调仓、成交时序、成本
-├── transition.py   # 场外基金 -> 场内 ETF 一次性过渡混合回测
-├── benchmarks.py   # 买入持有 / 50/50 基准
-├── metrics.py      # 指标与区间切片
-├── report.py       # run 命令与 QuantStats 报告
-├── scan.py         # 阈值网格、样本内外、热力图
-├── audit.py        # 独立区间复现、PSR/DSR/PBO、块自助法审计
-├── config.py       # 配置校验
-└── cli.py          # 命令行入口
-tests/              # 合成行情单测（状态机、成交时序、成本、审计）
-strategies/         # 策略 YAML
-```
+`experiments/fund_etf_switch.py` 输出到 `results/fund_etf_switch/`：`all_runs.csv`、`first_triggers.csv`、`transition_trades.csv`、`correlations.csv`、`latest_signal.csv`，以及 `runs/<run_id>/` 标准结果目录。
 
 ## 测试
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -v
 ```
+
+## 文档
+
+- [`docs/DATA_AND_BACKTEST.md`](docs/DATA_AND_BACKTEST.md)：数据拉取、缓存、两套回测口径与输出契约
+- [`docs/STRATEGY_AUDIT.md`](docs/STRATEGY_AUDIT.md)：ETF 策略审计记录

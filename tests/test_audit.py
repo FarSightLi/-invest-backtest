@@ -3,14 +3,14 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from backtest.audit import (
+from backtest.etf.audit import (
     _independent_nav,
     block_bootstrap,
     deflated_sharpe_ratio,
     pbo_cscv,
     probabilistic_sharpe_ratio,
 )
-from backtest.engine import run_backtest
+from backtest.etf.engine import run_backtest
 
 
 def _panel():

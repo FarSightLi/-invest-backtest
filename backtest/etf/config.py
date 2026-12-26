@@ -1,13 +1,18 @@
+"""场内 ETF 策略 YAML 配置校验。"""
+
 from pathlib import Path
 
 import yaml
 
+from ..common.constants import (
+    DEFAULT_COMMISSION_RATE,
+    DEFAULT_INITIAL_CAPITAL,
+    DEFAULT_MIN_COMMISSION,
+)
+
 
 INITIAL_POSITIONS = ("cash", "low", "high")
 PRICE_MODES = ("open", "close")
-DEFAULT_INITIAL_CAPITAL = 20000.0
-DEFAULT_COMMISSION_RATE = 0.0002354
-DEFAULT_MIN_COMMISSION = 5.0
 
 
 def load_config(path):
@@ -54,12 +59,16 @@ def load_config(path):
     fees = cfg.setdefault("fees", {})
     commission_rate = float(fees.setdefault("commission_rate", DEFAULT_COMMISSION_RATE))
     min_commission = float(fees.setdefault("min_commission", DEFAULT_MIN_COMMISSION))
+    cash_annual = float(fees.setdefault("cash_annual", 0.0))
     if commission_rate < 0:
         raise ValueError("fees.commission_rate 不能为负数")
     if min_commission < 0:
         raise ValueError("fees.min_commission 不能为负数")
+    if cash_annual < 0:
+        raise ValueError("fees.cash_annual 不能为负数")
     fees["commission_rate"] = commission_rate
     fees["min_commission"] = min_commission
+    fees["cash_annual"] = cash_annual
 
     execution = cfg.setdefault("execution", {})
     execution.setdefault("price", "open")

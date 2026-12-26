@@ -5,8 +5,7 @@ import math
 import numpy as np
 import pandas as pd
 
-
-TRADING_DAYS = 252
+from .constants import TRADING_DAYS
 
 
 def compute_metrics(nav, trades=None, positions=None):

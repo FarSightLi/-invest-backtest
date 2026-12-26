@@ -2,8 +2,8 @@ import unittest
 
 import pandas as pd
 
-from backtest.engine import run_backtest
-from backtest.signals import desired_positions
+from backtest.etf.engine import run_backtest
+from backtest.etf.signals import desired_positions
 
 
 def _panel(rows):

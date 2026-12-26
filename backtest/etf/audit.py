@@ -9,10 +9,11 @@ from statistics import NormalDist
 import numpy as np
 import pandas as pd
 
+from ..common.market_data import ROOT, load_panel
+from ..common.constants import TRADING_DAYS
+from ..common.metrics import compute_metrics, period_metrics
 from .config import load_config
-from .data import ROOT, load_panel
 from .engine import run_backtest
-from .metrics import compute_metrics, period_metrics
 from .signals import compute_x
 
 
@@ -165,6 +166,8 @@ def _independent_nav(panel, x, low, high, cfg):
     fees = cfg.get("fees") or {}
     rate = float(fees.get("commission_rate", 0.0002354))
     min_fee = float(fees.get("min_commission", 5.0))
+    cash_annual = float(fees.get("cash_annual", 0.0))
+    rf_daily = (1.0 + cash_annual) ** (1.0 / TRADING_DAYS) - 1.0 if cash_annual > 0 else 0.0
     initial = cfg.get("initial_position", "cash")
 
     dates = panel.index
@@ -208,7 +211,8 @@ def _independent_nav(panel, x, low, high, cfg):
         if seg_start >= seg_end_excl:
             return
         if h == "cash":
-            equity_path[seg_start:seg_end_excl] = eq_start
+            steps = np.arange(seg_end_excl - seg_start, dtype=float)
+            equity_path[seg_start:seg_end_excl] = eq_start * (1.0 + rf_daily) ** steps
             return
         close = low_c if h == "low" else high_c
         equity_path[seg_start:seg_end_excl] = eq_start * close[seg_start:seg_end_excl] / entry
@@ -223,6 +227,9 @@ def _independent_nav(panel, x, low, high, cfg):
         if holding != "cash":
             equity_at_switch = equity_start * price_i / entry_price
             equity_at_switch -= commission(equity_at_switch)
+        else:
+            # 现金在切换日也会先计当日利息（与主引擎顺序一致）
+            equity_at_switch = equity_start * (1.0 + rf_daily) ** (i - start)
         if target != "cash":
             equity_at_switch -= commission(equity_at_switch)
             entry_price = asset_price(target, i, price_mode)
@@ -310,79 +317,8 @@ def run_audit(cfg, panel, x):
         "top_full": top_full.to_dict(orient="records"),
         "top_is": top_is.to_dict(orient="records"),
         "top_oos": top_oos.to_dict(orient="records"),
+        "grid": rows,
     }
-
-
-def _fmt_audit_row(row):
-    return (
-        f"| {row['low']:.2f} | {row['high']:.2f} | {row['cagr']:.2%} | "
-        f"{row['max_drawdown']:.2%} | {row['sharpe']:.2f} | {row['calmar']:.2f} | "
-        f"{row['trades']:.0f} | {row['is_sharpe']:.2f} | {row['oos_sharpe']:.2f} | "
-        f"{row['oos_cagr']:.2%} |"
-    )
-
-
-def _render_markdown(name, audit):
-    m = audit["base_metrics"]
-    boot = audit["bootstrap"]
-    pbo = audit["pbo"]
-    lines = [
-        f"# 策略审计：{name}",
-        "",
-        "## 基线",
-        "",
-        "| 指标 | 数值 |",
-        "|---|---:|",
-        f"| 累计收益 | {m['total_return']:.2%} |",
-        f"| 年化收益 | {m['cagr']:.2%} |",
-        f"| 最大回撤 | {m['max_drawdown']:.2%} |",
-        f"| 夏普 | {m['sharpe']:.2f} |",
-        f"| Calmar | {m['calmar']:.2f} |",
-        f"| 换仓次数 | {m['trades']:.0f} |",
-        "",
-        "## 统计检验",
-        "",
-        "| 检验 | 结果 | 含义 |",
-        "|---|---:|---|",
-        f"| PSR (SR*>0) | {audit['psr']:.2%} | 日收益真实夏普高于 0 的概率（未修正多重尝试） |",
-        f"| DSR (N={audit['n_trials']}) | {audit['dsr']:.2%} | 扣除 {audit['n_trials']} 组参数尝试后的显著性概率 |",
-        f"| PBO (CSCV) | {pbo['pbo']:.2%} | 样本内最优参数在样本外落到中位数以下的概率 |",
-        f"| 独立区间复现最大净值误差 | {audit['independent_nav_max_abs_diff']:.2e} | 与主引擎净值逐日对比，{'一致' if audit['independent_replicated'] else '不一致'} |",
-        f"| 参数全样本排名 | {audit['baseline_rank_full']}/{audit['n_trials']} | 基线阈值在全样本夏普中的排名 |",
-        f"| 块自助法夏普 95% 区间 | [{boot['sharpe_ci95'][0]:.2f}, {boot['sharpe_ci95'][1]:.2f}] | block={boot['block_size']}，{boot['n_boot']} 次重采样 |",
-        f"| 块自助法年化 95% 区间 | [{boot['cagr_ci95'][0]:.1%}, {boot['cagr_ci95'][1]:.1%}] | 保留短期自相关后的收益区间 |",
-        f"| 块自助法最大回撤 95% 区间 | [{boot['max_drawdown_ci95'][0]:.1%}, {boot['max_drawdown_ci95'][1]:.1%}] | 重采样路径回撤范围 |",
-        "",
-        "## 参数网格前列",
-        "",
-        "按全样本夏普前 5：",
-        "",
-        "| low | high | CAGR | 最大回撤 | 夏普 | Calmar | 换仓 | IS 夏普 | OOS 夏普 | OOS CAGR |",
-        "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
-    ]
-    lines.extend(_fmt_audit_row(row) for row in audit["top_full"])
-    lines.extend(
-        [
-            "",
-            "按样本内夏普前 5：",
-            "",
-            "| low | high | CAGR | 最大回撤 | 夏普 | Calmar | 换仓 | IS 夏普 | OOS 夏普 | OOS CAGR |",
-            "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
-        ]
-    )
-    lines.extend(_fmt_audit_row(row) for row in audit["top_is"])
-    lines.extend(
-        [
-            "",
-            "按样本外夏普前 5：",
-            "",
-            "| low | high | CAGR | 最大回撤 | 夏普 | Calmar | 换仓 | IS 夏普 | OOS 夏普 | OOS CAGR |",
-            "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
-        ]
-    )
-    lines.extend(_fmt_audit_row(row) for row in audit["top_oos"])
-    lines.append("")
-    return "\n".join(lines)
 
 
 def audit_command(config_path, refresh=False, output_dir=None):
@@ -393,9 +329,10 @@ def audit_command(config_path, refresh=False, output_dir=None):
     name = cfg["name"]
     outdir = Path(output_dir) if output_dir else ROOT / "results" / name
     outdir.mkdir(parents=True, exist_ok=True)
-    md_path = outdir / "audit.md"
+    grid = audit.pop("grid")
     json_path = outdir / "audit.json"
-    md_path.write_text(_render_markdown(name, audit), encoding="utf-8")
+    grid_path = outdir / "audit_grid.csv"
+    pd.DataFrame(grid).to_csv(grid_path, index=False)
     json_path.write_text(
         json.dumps(
             audit,
@@ -405,6 +342,5 @@ def audit_command(config_path, refresh=False, output_dir=None):
         ),
         encoding="utf-8",
     )
-    print(_render_markdown(name, audit))
-    print(f"审计输出：{md_path}、{json_path}")
+    print(f"审计输出：{json_path}、{grid_path}")
     return 0

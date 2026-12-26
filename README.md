@@ -111,7 +111,7 @@ scan:
 - **成交时序**：T 日收盘算 x，`lag=1` 表示 T+1 交易日执行；`price: open` 按次日开盘价换仓，`price: close` 按次日收盘价换仓。两者都按“先算旧持仓到成交时点的收益，再调仓扣成本”的顺序计算。
 - **观望区间**：`low <= x <= high` 时保持上一仓位；`initial_position` 决定第一个信号前持有什么，`run` 会同时输出三种初始仓位的敏感性。
 - **手续费**：按成交金额 × `fees.commission_rate` 与 `fees.min_commission` 取大值，买卖每条腿分别收取。低侧↔高侧切换是卖出 + 买入两条腿（`turnover=2`，各扣一次最低佣金），现金↔ETF 是单条腿（`turnover=1`）。起始资金 `initial_capital=20000` 时，2 万 × 万分之 2.354 = 4.708 元 < 5 元，因此初期按最低 5 元收；资金增长到约 21240 元以上才按费率收。调大/调小 `initial_capital` 会改变最低佣金占净值比例（不影响按费率计算时的比例成本）。
-- **数据来源**：优先东方财富日线接口（`push2his.eastmoney.com`），东财失败时沪深代码回退腾讯日线接口；缓存在 `data/cache/`，当天有效，`--refresh` 强制重抓；`data/cache/secids.json` 记录纯代码到 secid 的解析，带市场前缀的代码（如 `1.000688`）直接使用。
+- **数据来源**：优先东方财富日线接口（`push2his.eastmoney.com`），东财失败时沪深代码回退腾讯日线接口、`2.` 市场不复权指数（如 `H30269`）回退中证指数官网接口（仅追加缓存中缺失的新交易日）；缓存在 `data/cache/`，当天有效，`--refresh` 强制重抓；`data/cache/secids.json` 记录纯代码到 secid 的解析，带市场前缀的代码（如 `1.000688`）直接使用。
 - **样本区间**：取所有信号指数和 ETF 共同有数据的交易日。当前示例受高侧 ETF `512890` 上市时间限制，样本为 **2019-01-18 ~ 2026-12-23（1921 个交易日）**；`data.start` 早于共同起点会直接报错并列出各标的覆盖范围。若想回测更长历史，换更早上市的 ETF 或另加指数代理。
 - **未计入**：滑点、印花税（ETF 无）、现金收益、最小交易单位/整手限制、ETF 折溢价、大额资金冲击、佣金按分取整。
 
@@ -128,14 +128,17 @@ scan:
 - `experiments/explore.py`：16 组指数比值 × 对应 ETF 的样本内/样本外扫描
 - `experiments/etf_swap.py`：固定 x，比较不同低侧/高侧 ETF（含科创板）
 - `experiments/gold_ratios.py`：黄金/白银、黄金/原油、标普500/黄金的固定阈值与 10 年滚动分位阈值扫描
+- `experiments/fund_etf_switch.py`：场外红利基金一次性过渡到场内 ETF 轮动（含 T+1/T+2/T+3 资金在途延迟敏感性）
 - `experiments/FINDINGS.md`：指数/ETF 探索结论与结果表
 - `experiments/GOLD_RATIOS.md`：黄金比价轮动研究结论与结果表
-- 输出在 `experiments/output/`
+- 输出在 `experiments/output/` 与 `results/`
 
 ```bash
 .venv/bin/python -m experiments.explore
 .venv/bin/python -m experiments.etf_swap
 .venv/bin/python -m experiments.gold_ratios
+.venv/bin/python -m experiments.fund_etf_switch
+.venv/bin/python -m experiments.fund_etf_switch_report
 ```
 
 代码结构：
@@ -145,6 +148,7 @@ backtest/
 ├── data.py         # 东方财富日线抓取 + 缓存 + 面板对齐
 ├── signals.py      # x 计算与阈值状态机
 ├── engine.py       # 日频调仓、成交时序、成本
+├── transition.py   # 场外基金 -> 场内 ETF 一次性过渡混合回测
 ├── benchmarks.py   # 买入持有 / 50/50 基准
 ├── metrics.py      # 指标与区间切片
 ├── report.py       # run 命令与 QuantStats 报告

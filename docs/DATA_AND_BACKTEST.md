@@ -82,7 +82,7 @@ cd ~/MyPrivate/invest/invest-backtest
    - `none` 传空复权，`qfq`/`hfq` 传对应参数；
    - 每页最多 640 条，从 `2004-01-01` 起向当前日期分页合并；
    - 返回节点可能叫 `hfqday`/`qfqday`/`day`，按该顺序取。
-3. `2.` 市场（如 `H30269`）没有腾讯回退，东财失败会直接报错。
+3. 东方财富失败且 secid 市场为 `2.`、`adjust=none`（如 `H30269`）时，回退**中证指数官网** `csindex-home/perf/index-perf` 按年拉取日线；为避免不同数据源历史细微差异，已有缓存时只追加比缓存最新日期更新的交易日。
 
 K 线字段顺序统一解析为：`date, open, close, high, low, volume`。过滤掉任一价格非正的记录，按日期排序并去重。
 
@@ -98,7 +98,7 @@ K 线字段顺序统一解析为：`date, open, close, high, low, volume`。过�
 
 - 缓存**当天有效**：文件修改日期等于今天就直接读取，跨天会重新抓取。
 - `--refresh` 强制重抓并覆盖缓存与 meta。
-- 排查数据时优先看 `*.meta.json` 的 `source/start/end/rows`，确认用的东财还是腾讯、覆盖范围是否完整。
+- 排查数据时优先看 `*.meta.json` 的 `source/start/end/rows`，确认用的东财、腾讯还是中证指数、覆盖范围是否完整。
 - 交易时段抓取时，最后一条可能是当日未收盘数据。做严谨对比时建议在配置里显式设置 `data.end` 为已收盘日期（例如探索实验统一用到 `2026-12-22`）。
 
 ### 2.5 面板对齐（`load_panel`）
@@ -359,6 +359,7 @@ low <= x_t <= high -> desired 保持上一状态
 
 - `experiments/explore.py`：多指数比值与匹配 ETF，按 IS 分位数网格选参后看 OOS。
 - `experiments/etf_swap.py`：固定 x，比较不同低侧/高侧 ETF。
+- `experiments/fund_etf_switch.py`：场外红利基金 -> 场内 ETF 一次性过渡回测与延迟敏感性。
 
 ---
 

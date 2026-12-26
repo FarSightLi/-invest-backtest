@@ -31,6 +31,7 @@ SEARCH_TOKEN = "D43BF722C8E33BDC906FB84D85E326E8"
 TENCENT_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
 TENCENT_PAGE_SIZE = 640
 TENCENT_START = "2004-01-01"
+CSINDEX_URL = "https://www.csindex.com.cn/csindex-home/perf/index-perf?{params}"
 
 ADJUST_FQT = {"none": 0, "qfq": 1, "hfq": 2}
 KLINE_FIELDS1 = "f1,f2,f3,f4,f5,f6"
@@ -146,6 +147,55 @@ def _fetch_eastmoney_kline(code, secid, adjust):
     raise RuntimeError(f"东方财富行情失败：{code} (secid={secid}, adjust={adjust})：{last_exc}")
 
 
+def _fetch_csindex_kline(code, start, end):
+    """中证指数官网日线（仅不复权），按年分段拉取；用于 2.xxx 中证/自定义指数回退。"""
+    rows = []
+    for year in range(pd.Timestamp(start).year, pd.Timestamp(end).year + 1):
+        params = urllib.parse.urlencode(
+            {
+                "indexCode": code,
+                "startDate": f"{year}0101",
+                "endDate": f"{year}1231",
+            }
+        )
+        url = CSINDEX_URL.format(params=params)
+        last_exc = None
+        for attempt in range(1, 4):
+            try:
+                req = urllib.request.Request(
+                    url, headers={"User-Agent": UA, "Referer": "https://www.csindex.com.cn/"}
+                )
+                with urllib.request.urlopen(req, timeout=25) as resp:
+                    payload = json.loads(resp.read().decode("utf-8"))
+                rows.extend(payload.get("data") or [])
+                last_exc = None
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                time.sleep(1.2)
+        if last_exc is not None:
+            raise RuntimeError(f"中证指数接口请求失败：{code} {year}：{last_exc}")
+    if not rows:
+        raise RuntimeError(f"中证指数接口返回空数据：{code}")
+    df = pd.DataFrame(rows)
+    df["date"] = pd.to_datetime(df["tradeDate"])
+    df = df[df["date"].dt.day_of_week < 5].drop_duplicates("date", keep="last")
+    df = df.set_index("date").sort_index()
+    out = pd.DataFrame(
+        {
+            "open": df["open"].astype(float),
+            "close": df["close"].astype(float),
+            "high": df["high"].astype(float),
+            "low": df["low"].astype(float),
+            "volume": df["tradingVol"].astype(float) / 100.0,
+        }
+    )
+    out = out[(out["open"] > 0) & (out["close"] > 0) & (out["low"] > 0) & (out["high"] > 0)]
+    if out.empty:
+        raise RuntimeError(f"中证指数行情过滤后为空：{code}")
+    return out
+
+
 def _tencent_symbol(secid):
     market, code = secid.split(".", 1)
     if market == "1":
@@ -197,17 +247,27 @@ def fetch_kline(code, adjust="none", refresh=False):
         df = _fetch_eastmoney_kline(code, secid, adjust)
         df.attrs["source"] = "eastmoney"
         return df
-    except Exception as eastmoney_exc:  # noqa: BLE001 - 东财失败时回退腾讯
-        if secid.split(".")[0] not in {"0", "1"}:
-            raise RuntimeError(f"东方财富行情失败且无法回退腾讯：{code} ({eastmoney_exc})") from eastmoney_exc
-        try:
-            df = _fetch_tencent_kline(secid, adjust)
-            df.attrs["source"] = "tencent"
-            return df
-        except Exception as tencent_exc:  # noqa: BLE001
-            raise RuntimeError(
-                f"行情获取失败：{code}；东方财富={eastmoney_exc}；腾讯={tencent_exc}"
-            ) from tencent_exc
+    except Exception as eastmoney_exc:  # noqa: BLE001 - 东财失败时回退腾讯/中证指数
+        market = secid.split(".")[0]
+        if market in {"0", "1"}:
+            try:
+                df = _fetch_tencent_kline(secid, adjust)
+                df.attrs["source"] = "tencent"
+                return df
+            except Exception as tencent_exc:  # noqa: BLE001
+                raise RuntimeError(
+                    f"行情获取失败：{code}；东方财富={eastmoney_exc}；腾讯={tencent_exc}"
+                ) from tencent_exc
+        if market == "2" and adjust == "none":
+            try:
+                df = _fetch_csindex_kline(code, "2013-01-01", date.today())
+                df.attrs["source"] = "csindex"
+                return df
+            except Exception as cs_exc:  # noqa: BLE001
+                raise RuntimeError(
+                    f"行情获取失败：{code}；东方财富={eastmoney_exc}；中证指数={cs_exc}"
+                ) from cs_exc
+        raise RuntimeError(f"东方财富行情失败且无可回退数据源：{code} ({eastmoney_exc})") from eastmoney_exc
 
 
 def load_series(code, adjust="none", refresh=False):
@@ -226,6 +286,13 @@ def load_series(code, adjust="none", refresh=False):
             return df
 
     df = fetch_kline(code, adjust=adjust, refresh=refresh)
+    source = df.attrs.get("source", "unknown")
+    # 中证指数回退源的历史值与东财缓存可能有细微差异：保留已有历史，仅追加缺失的新交易日
+    if source == "csindex" and csv_path.exists():
+        old = pd.read_csv(csv_path, index_col=0, parse_dates=True)
+        old.index.name = "date"
+        newer = df.loc[df.index > old.index.max()]
+        df = pd.concat([old, newer]) if len(newer) else old
     df.to_csv(csv_path)
     meta = {
         "code": code,
@@ -235,7 +302,7 @@ def load_series(code, adjust="none", refresh=False):
         "rows": len(df),
         "start": str(df.index.min().date()),
         "end": str(df.index.max().date()),
-        "source": df.attrs.get("source", "unknown"),
+        "source": source,
     }
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     return df

@@ -308,18 +308,50 @@ def compute_signal(nav, strategy, **params):
         ma = s.rolling(window).mean()
         extra_buy = s > ma
         return (x, -0.005, sell_threshold, f"固收熔断{sell_threshold:.3f}", extra_buy)
+    if strategy == "zscore":
+        n = int(params["N"])
+        ma = s.rolling(n).mean()
+        std = s.rolling(n).std(ddof=1)
+        x = (s - ma) / std
+        return x, 0.8, -0.8, f"Z-Score N={n}"
+    if strategy == "sharpe_momentum":
+        n = int(params["N"])
+        ret_n = s / s.shift(n) - 1.0
+        vol_d = s.pct_change().rolling(n).std(ddof=1)
+        x = ret_n / vol_d
+        return x, 0.3, -0.3, f"夏普动量 N={n}"
+    if strategy == "rel_percentile":
+        window = int(params.get("window", 250))
+        # 输入为 fund/红利 净值比；p 是 ratio 的 250 日滚动分位
+        # 状态机用 1-p：p<0.2 -> 1-p>0.8 买本基金；p>0.8 -> 1-p<0.2 切红利
+        p = s.rolling(window, min_periods=window).rank(pct=True)
+        return 1.0 - p, 0.8, 0.2, f"红利相对分位 {window}日"
+    if strategy == "donchian":
+        n_in, n_out = int(params["N_in"]), int(params["N_out"])
+        # 高低轨均不含 T 日
+        high = s.shift(1).rolling(n_in).max()
+        low = s.shift(1).rolling(n_out).min()
+        x = s - low
+        return x, high - low, 0.0, f"唐奇安({n_in},{n_out})"
     raise ValueError(f"未知策略：{strategy}")
 
 
 def signal_state(x, buy_above, sell_below, initial="fund", extra_buy=None):
-    """按阈值递推目标仓位（全仓 fund / 空仓 cash），返回 target 与逐日动作。"""
+    """按阈值递推目标仓位（全仓 fund / 空仓 cash），返回 target 与逐日动作。
+
+    阈值可以是标量，也可以是与 x 等长的 Series/ndarray（如唐奇安动态通道）。
+    """
+    buy_series = isinstance(buy_above, (pd.Series, np.ndarray, list))
+    sell_series = isinstance(sell_below, (pd.Series, np.ndarray, list))
     prev = initial
     target, action = [], []
     for i, val in enumerate(x):
-        need_buy = (val > buy_above) if pd.notna(val) else False
+        ba = buy_above.iloc[i] if buy_series else buy_above
+        sb = sell_below.iloc[i] if sell_series else sell_below
+        need_buy = (pd.notna(val) and pd.notna(ba) and val > ba)
         if extra_buy is not None:
             need_buy = need_buy and bool(extra_buy.iloc[i])
-        need_sell = (val < sell_below) if pd.notna(val) else False
+        need_sell = (pd.notna(val) and pd.notna(sb) and val < sb)
         if need_buy:
             act, prev = "buy", "fund"
         elif need_sell:
@@ -341,12 +373,28 @@ class FundBacktestResult:
 
 
 def run_fund_backtest(nav, x, buy_above, sell_below, info, initial="fund",
-                      cash_annual=CASH_ANNUAL, extra_buy=None, start=None, end=None):
-    """T 日算信号、T+1 净值成交的二元全仓/空仓回测（含现金收益与申赎费）。"""
+                      cash_annual=CASH_ANNUAL, extra_buy=None, start=None, end=None,
+                      alt_nav=None, alt_info=None):
+    """T 日算信号、T+1 净值成交的二元全仓/空仓回测（含现金收益与申赎费）。
+
+    `alt_nav`/`alt_info` 非空时，非目标基金状态由「现金」改为「满仓持有第二只基金」
+    （位置记为 `peer`，如 S7 切换至 012761 红利基金），双边申赎费按各自费率扣除。
+    """
     nav = nav.astype(float)
     x = x.reindex(nav.index)
+    if isinstance(buy_above, pd.Series):
+        buy_above = buy_above.reindex(nav.index)
+    if isinstance(sell_below, pd.Series):
+        sell_below = sell_below.reindex(nav.index)
     if extra_buy is not None:
         extra_buy = extra_buy.reindex(nav.index)
+    alt_arr = None
+    if alt_nav is not None:
+        alt_nav = alt_nav.astype(float).reindex(nav.index)
+        if alt_nav.isna().any():
+            raise ValueError("alt_nav 与 nav 日期不一致")
+        alt_arr = alt_nav.to_numpy(dtype=float)
+    off_state = "peer" if alt_arr is not None else "cash"
     dates = nav.index
     mask = pd.Series(True, index=dates)
     if start is not None:
@@ -360,11 +408,11 @@ def run_fund_backtest(nav, x, buy_above, sell_below, info, initial="fund",
     target_all, action_all = signal_state(x, buy_above, sell_below, initial=initial, extra_buy=extra_buy)
     # T 日收盘出信号，最早 T+1 交易日净值成交：执行目标滞后 1 个交易日
     exec_target = target_all.shift(1).fillna(initial)
+    if alt_arr is not None:
+        exec_target = exec_target.replace({"cash": "peer"})
     target = exec_target.iloc[idx]
     action = action_all.iloc[idx]
 
-    buy_rate = float(info.get("buy_rate", 0.0))
-    tiers = info.get("redeem_tiers") or [(0, PENALTY_DAYS, PENALTY_RATE)]
     rf_daily = (1.0 + cash_annual) ** (1.0 / TRADING_DAYS) - 1.0
 
     nav_values = np.empty(len(idx) + 1)
@@ -372,34 +420,41 @@ def run_fund_backtest(nav, x, buy_above, sell_below, info, initial="fund",
     idx_dates = [dates[idx[0]] - pd.Timedelta(days=1)] + list(dates[idx])
     equity = 1.0
     holding = initial
-    entry_date = dates[idx[0]] if holding == "fund" else None
+    entry_date = dates[idx[0]] if holding in ("fund", "peer") else None
     trades = []
     position = []
     action_series = []
 
     nav_arr = nav.to_numpy(dtype=float)
 
+    def _info_of(state):
+        return info if state == "fund" else (alt_info if state == "peer" else None)
+
     def switch(day_date, old, new, date_prev):
         nonlocal equity, entry_date
+        pre_equity = equity
         fee = 0.0
         fee_buy = 0.0
         fee_sell = 0.0
         hold_days = None
         penalty = False
-        if old == "fund" and new == "cash":
+        buy_rate = np.nan
+        old_info = _info_of(old)
+        new_info = _info_of(new)
+        if old_info is not None:
             hold_days = (day_date - entry_date).days if entry_date is not None else 9999
+            tiers = old_info.get("redeem_tiers") or [(0, PENALTY_DAYS, PENALTY_RATE)]
             rate = redemption_rate(hold_days, tiers)
             fee_sell = equity * rate
-            fee = fee_sell
+            fee += fee_sell
             penalty = hold_days < PENALTY_DAYS
-            equity -= fee
-            entry_date = None
-        elif old == "cash" and new == "fund":
+            equity -= fee_sell
+        if new_info is not None:
+            buy_rate = float(new_info.get("buy_rate", 0.0))
             # 外扣法：申购费用 = 金额 - 金额/(1+费率)
             fee_buy = equity * buy_rate / (1.0 + buy_rate)
-            fee = fee_buy
-            equity -= fee
-            entry_date = day_date
+            fee += fee_buy
+            equity -= fee_buy
         trades.append(
             {
                 "date": day_date,
@@ -407,20 +462,23 @@ def run_fund_backtest(nav, x, buy_above, sell_below, info, initial="fund",
                 "from": old,
                 "to": new,
                 "holding_days": hold_days,
-                "redeem_rate": (fee_sell / (equity + fee_sell)) if old == "fund" else np.nan,
-                "buy_rate": buy_rate if new == "fund" else np.nan,
-                "fee_pct": fee / (equity + fee) if (equity + fee) > 0 else np.nan,
+                "redeem_rate": (fee_sell / pre_equity) if old_info is not None else np.nan,
+                "buy_rate": buy_rate,
+                "fee_pct": fee / pre_equity if pre_equity > 0 else np.nan,
                 "penalty_7d": penalty,
             }
         )
+        entry_date = day_date if new_info is not None else None
         return new
 
     for k, pos_i in enumerate(idx):
         day_date = dates[pos_i]
-        # 1) 旧持仓获得 T+1 当日收益（现金按年化 1.5% 计息）
+        # 1) 旧持仓获得 T+1 当日收益（现金按年化 1.5% 计息，peer 获得 012761 当日收益）
         if k > 0:
             if holding == "fund":
                 equity *= nav_arr[pos_i] / nav_arr[idx[k - 1]]
+            elif holding == "peer":
+                equity *= alt_arr[pos_i] / alt_arr[idx[k - 1]]
             else:
                 equity *= 1.0 + rf_daily
         # 2) T+1 收盘按目标仓位换仓并扣费

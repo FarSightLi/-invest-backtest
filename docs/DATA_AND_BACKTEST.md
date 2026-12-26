@@ -15,6 +15,7 @@ cd ~/MyPrivate/invest/invest-backtest
 # 场外基金套件（YAML 驱动批量运行）
 .venv/bin/python -m backtest fund run strategies/fund/fund_signals_v2.yaml
 .venv/bin/python -m backtest fund run strategies/fund/dividend_funds.yaml
+.venv/bin/python -m backtest fund run strategies/fund/csi300_valuation.yaml
 
 # 强制重抓数据 / 自定义输出目录
 .venv/bin/python -m backtest etf run strategies/etf/cyb_dividend.yaml --refresh
@@ -41,6 +42,7 @@ cd ~/MyPrivate/invest/invest-backtest
 |---|---|
 | `backtest/common/market_data.py` | 指数/ETF 行情抓取、代码解析、缓存、面板对齐 |
 | `backtest/common/fund_data.py` | 场外基金复权净值、F10 费率抓取与缓存 |
+| `backtest/common/valuation_data.py` | 沪深300 PE-TTM、中国10年期国债收益率抓取与缓存 |
 | `backtest/common/calendar.py` | 场外净值对齐到交易日历（ffill） |
 | `backtest/common/metrics.py` | 通用指标与区间切片 |
 | `backtest/common/result.py` | 统一 `BacktestResult(nav, returns, positions, trades, meta)` 与交易列 |
@@ -155,6 +157,7 @@ num_open, num_close, den_open, den_close, low_open, low_close, high_open, high_c
 - 赎回费按持有自然日匹配分档；持有 `<7` 自然日强制 1.5% 惩罚性赎回费，交易明细记录 `penalty_7d=true`。
 - 5 元最低佣金仅用于场内 ETF；场外基金申赎按比例计费。
 - 空仓现金按 `fees.cash_annual` 日复利计息（基金默认 0.015，可配置）。
+- 估值数据：`valuation_data.load_csi300_pe` 从中证指数官网 `/perf/indexCsiDsPe` 抓取沪深300 滚动市盈率（字段 `peg`，历史自 2011-06-28 起）；`load_cn_10y_yield` 从东方财富 `RPTA_WEB_TREASURYYIELD` 抓取 10 年期国债收益率（字段 `EMM00166466`，原始单位为百分比）。缓存于 `data/cache/csi300_pe_ttm.csv`、`cn_10y_yield.csv`，当天有效。
 
 ### 4.3 信号与状态机（`fund/signals.py`）
 
@@ -170,8 +173,10 @@ num_open, num_close, den_open, den_close, low_open, low_close, high_open, high_c
 | `sharpe_momentum` | `(nav_t/nav_{t-N} - 1) / STD(日收益, ddof=1)` | 买 `> 0.3`，卖 `< -0.3` |
 | `rel_percentile` | 对 `fund / peer` 净值比做 `window` 日滚动分位 `p`，状态机用 `1-p` | 买 `> 0.8`（`p<0.2` 持本基金），卖 `< 0.2`（`p>0.8` 切 peer） |
 | `donchian` | `x = nav - rolling_min_{N_out}`，动态上轨 `rolling_max_{N_in} - rolling_min_{N_out}`（均不含 T 日） | 买 `x > 上轨`，卖 `x < 0` |
+| `pe_percentile` | 沪深300 PE-TTM 在近 `window` 日滚动分位 `v`，输出 `x = 1-v` | 买 `x>0.75`（`v<0.25`），卖 `x<0.25`（`v>0.75`） |
+| `erp_percentile` | `ERP = 1/PE-TTM - 10Y国债收益率(%)/100` 的 `window` 日滚动分位 `q`，输出 `x=q` | 买 `x>0.8`，卖 `x<0.2` |
 
-`signal_state` 按阈值递推目标仓位（`fund` / `cash`），中间区间保持上一仓位。`rel_percentile` 在引擎中把 `cash` 目标替换为 `peer`，即切到第二只基金并双边计费。
+`signal_state` 按阈值递推目标仓位（`fund` / `cash`），中间区间保持上一仓位。`rel_percentile` 在引擎中把 `cash` 目标替换为 `peer`，即切到第二只基金并双边计费。配置了 `peer` 时，普通非估值策略沿用共同区间口径，`pe_percentile` / `erp_percentile` 估值策略不依赖 peer、保留基金完整历史。`windows.start: auto` 按策略从首个有效信号日开始回测，避免滚动窗口预热期的初始持仓污染结果。
 
 ### 4.4 T+1 成交引擎（`fund/engine.py`）
 

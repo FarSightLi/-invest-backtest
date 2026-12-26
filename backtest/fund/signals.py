@@ -16,6 +16,8 @@ SIGNAL_KINDS = (
     "sharpe_momentum",
     "rel_percentile",
     "donchian",
+    "pe_percentile",
+    "erp_percentile",
 )
 
 
@@ -72,6 +74,34 @@ def compute_signal(nav, strategy, **params):
         x = s - low
         return x, high - low, 0.0, f"唐奇安({n_in},{n_out})"
     raise ValueError(f"未知策略：{strategy}")
+
+
+def compute_valuation_signal(strategy, pe, bond_yield=None, **params):
+    """沪深300估值/ERP分位信号。
+
+    - pe_percentile: PE-TTM 在近 `window` 个交易日内的分位 v，输出 x=1-v
+      （x>0.75 即 v<0.25 买入，x<0.25 即 v>0.75 卖出）。
+    - erp_percentile: ERP = 1/PE - 10年期国债收益率，输出其滚动分位 q
+      （q>0.8 买入，q<0.2 卖出）。
+
+    pe 为 PE-TTM Series，bond_yield 为百分比口径（如 2.56 表示 2.56%）。
+    """
+    window = int(params.get("window", 1250))
+    if window < 2:
+        raise ValueError("估值分位窗口 window 至少为 2")
+    pe = pe.astype(float)
+    if strategy == "pe_percentile":
+        v = pe.rolling(window, min_periods=window).rank(pct=True)
+        x = 1.0 - v
+        return x, 0.75, 0.25, f"沪深300 PE-TTM 分位 {window}日"
+    if strategy == "erp_percentile":
+        if bond_yield is None:
+            raise ValueError("erp_percentile 需要提供国债收益率序列")
+        bond_yield = bond_yield.astype(float)
+        erp = 1.0 / pe - bond_yield / 100.0
+        q = erp.rolling(window, min_periods=window).rank(pct=True)
+        return q, 0.8, 0.2, f"沪深300 ERP 分位 {window}日"
+    raise ValueError(f"未知估值策略：{strategy}")
 
 
 def signal_state(x, buy_above, sell_below, initial="fund", extra_buy=None):

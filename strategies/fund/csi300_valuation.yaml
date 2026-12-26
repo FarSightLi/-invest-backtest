@@ -1,0 +1,49 @@
+# 沪深300（110020）三类轮动/估值策略回测
+# S7 沪深300 与红利基金 012761 相对强弱轮动
+# S9 沪深300 PE-TTM 历史分位（低估买 / 高估卖）
+# S10 沪深300 ERP = 1/PE-TTM - 10年期国债收益率 历史分位
+# 运行：.venv/bin/python -m backtest fund run strategies/fund/csi300_valuation.yaml
+name: csi300_valuation
+
+funds:
+  - "110020"   # 易方达沪深300ETF联接A
+
+peer: "012761"   # S7 对比红利基金（华泰柏瑞上证红利ETF联接A）
+
+initial_position: fund
+fees:
+  cash_annual: 0.015
+  subscription_discount: 0.1   # 银行渠道按合同原费率 1 折
+
+execution:
+  lag: 1
+
+strategies:
+  - id: S7
+    kind: rel_percentile
+    label: "S7 沪深300/红利 250日分位"
+    params: {window: 250}
+  - id: S7
+    kind: rel_percentile
+    label: "S7 沪深300/红利 500日分位"
+    params: {window: 500}
+  - id: S9
+    kind: pe_percentile
+    label: "S9 PE-TTM 5年分位"
+    params: {window: 1250}
+  - id: S9
+    kind: pe_percentile
+    label: "S9 PE-TTM 10年分位"
+    params: {window: 2500}
+  - id: S10
+    kind: erp_percentile
+    label: "S10 ERP 3年分位"
+    params: {window: 750}
+  - id: S10
+    kind: erp_percentile
+    label: "S10 ERP 5年分位"
+    params: {window: 1250}
+
+windows:
+  - {label: 全周期_信号有效起, start: auto, end: null}
+  - {label: 近3年, start: "2023-12-25", end: null}

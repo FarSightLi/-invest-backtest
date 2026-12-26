@@ -9,6 +9,7 @@ backtest/
 ├── common/
 │   ├── market_data.py   # 指数/ETF 行情抓取、缓存、面板对齐
 │   ├── fund_data.py     # 场外基金复权净值、F10 费率抓取与缓存
+│   ├── valuation_data.py# 沪深300 PE-TTM / 10年期国债收益率抓取与缓存
 │   ├── calendar.py      # 交易日历与场外净值对齐（ffill）
 │   ├── metrics.py       # 通用指标与区间切片
 │   ├── result.py        # 统一 BacktestResult 与交易明细列
@@ -84,6 +85,7 @@ ETF 口径：
 # 按 YAML 批量回测（多基金 × 多信号 × 多窗口）
 .venv/bin/python -m backtest fund run strategies/fund/fund_signals_v2.yaml
 .venv/bin/python -m backtest fund run strategies/fund/dividend_funds.yaml
+.venv/bin/python -m backtest fund run strategies/fund/csi300_valuation.yaml
 ```
 
 YAML 配置示例：
@@ -109,10 +111,14 @@ strategies:
     params: {window: 250}
 windows:
   - {label: 全周期, start: null, end: null}
-  - {label: 2026-05-01至今, start: "2026-05-01", end: null}
+  - {label: 信号有效起, start: auto, end: null}
 ```
 
-支持的信号类型：`ma_dev`、`trailing_stop`、`ma_ratio`、`bond_circuit`、`zscore`、`sharpe_momentum`、`rel_percentile`、`donchian`。所有信号只使用 T 日及之前数据；T 日收盘出信号，T+1 交易日按复权净值成交（旧持仓先计 T+1 当日收益）。
+支持的信号类型：`ma_dev`、`trailing_stop`、`ma_ratio`、`bond_circuit`、`zscore`、`sharpe_momentum`、`rel_percentile`、`donchian`、`pe_percentile`、`erp_percentile`。所有信号只使用 T 日及之前数据；T 日收盘出信号，T+1 交易日按复权净值成交（旧持仓先计 T+1 当日收益）。
+
+- `pe_percentile`：沪深300 PE-TTM 滚动分位，`v<0.25` 买、`v>0.75` 卖、中间保持（官网 PE-TTM 数据自 2011-06-28 起）。
+- `erp_percentile`：`ERP = 1/PE-TTM - 10年期国债收益率` 的滚动分位，`q>0.8` 买、`q<0.2` 卖、中间保持。
+- `windows.start: auto` 表示每次运行从该策略第一个有效信号点开始；配置 `peer` 时非估值策略截取与 peer 的共同区间，`pe_percentile` / `erp_percentile` 估值策略保留基金完整历史。
 
 基金费用口径：
 
